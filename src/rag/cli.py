@@ -1,12 +1,13 @@
 """Command-line interface: `rag ingest | ask | eval`."""
 
 import argparse
+import logging
 import sys
 from collections.abc import Sequence
 
 import yaml
 
-from rag.config import MODES, STRATEGIES, ConfigError, apply_overrides, load_config
+from rag.config import MODES, STRATEGIES, Config, ConfigError, apply_overrides, load_config
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +28,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _setup_logging() -> None:
+    """Show this package's progress messages, but only warnings from libraries."""
+    logging.basicConfig(format="%(message)s", level=logging.WARNING)
+    logging.getLogger("rag").setLevel(logging.INFO)
+
+
+def _ingest(config: Config, reset: bool) -> int:
+    # Imported here so that `rag --help` does not wait for the heavy libraries to load.
+    import openai
+
+    from rag.ingest.embed import Embedder
+    from rag.ingest.index import collection_name, run_ingest
+
+    strategy = config.chunking.strategy
+    try:
+        with Embedder.from_config(config) as embedder:
+            summary = run_ingest(config, embedder, reset=reset)
+    except (ConfigError, FileNotFoundError, openai.OpenAIError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(f"\nIngested into {collection_name(strategy)}")
+    print(summary.format())
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -38,6 +64,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ConfigError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+
+    _setup_logging()
+    if args.command == "ingest":
+        return _ingest(config, reset=args.reset)
 
     print(yaml.safe_dump(config.to_dict(), sort_keys=False))
     print("not implemented yet")

@@ -11,7 +11,8 @@ lint:
 	ruff format --check .
 
 ingest:
-	rag ingest
+	rag ingest --strategy fixed --reset
+	rag ingest --strategy headers --reset
 
 # Q is read from the environment so quotes and $ in a question are not re-parsed by the shell.
 export Q

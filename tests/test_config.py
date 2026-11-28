@@ -66,25 +66,25 @@ def test_bad_config_gives_clear_error(config_path: Path, old: str, new: str, mes
 def test_missing_api_key_fails_only_when_required(config_path: Path) -> None:
     config = load_config(config_path)
 
-    with pytest.raises(ConfigError, match="OPENAI_API_KEY is not set"):
-        config.require_openai_api_key()
+    with pytest.raises(ConfigError, match="GEMINI_KEY is not set"):
+        config.require_api_key()
 
 
 def test_api_key_is_read_from_dotenv(config_path: Path) -> None:
-    (config_path.parent / ".env").write_text("OPENAI_API_KEY=from-dotenv\n")
+    (config_path.parent / ".env").write_text("GEMINI_KEY=from-dotenv\n")
 
-    assert load_config(config_path).require_openai_api_key() == "from-dotenv"
+    assert load_config(config_path).require_api_key() == "from-dotenv"
 
 
 def test_environment_wins_over_dotenv(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (config_path.parent / ".env").write_text("OPENAI_API_KEY=from-dotenv\n")
-    monkeypatch.setenv("OPENAI_API_KEY", "from-env")
+    (config_path.parent / ".env").write_text("GEMINI_KEY=from-dotenv\n")
+    monkeypatch.setenv("GEMINI_KEY", "from-env")
 
-    assert load_config(config_path).require_openai_api_key() == "from-env"
+    assert load_config(config_path).require_api_key() == "from-env"
 
 
 def test_api_key_is_never_shown(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "super-secret")
+    monkeypatch.setenv("GEMINI_KEY", "super-secret")
     config = load_config(config_path)
 
     assert "super-secret" not in repr(config)
@@ -94,7 +94,6 @@ def test_api_key_is_never_shown(config_path: Path, monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize(
     "argv",
     [
-        ["ingest", "--strategy", "fixed", "--reset"],
         ["ask", "x", "--mode", "dense", "--strategy", "fixed", "--debug"],
         ["eval"],
     ],

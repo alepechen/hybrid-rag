@@ -10,7 +10,9 @@ from dotenv import dotenv_values
 
 STRATEGIES = ("fixed", "headers")
 MODES = ("hybrid", "dense", "sparse")
-API_KEY_VAR = "OPENAI_API_KEY"
+API_KEY_VAR = "GEMINI_KEY"
+# Gemini is the only provider. Its OpenAI-compatible endpoint lets us use the `openai` package.
+API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 
 class ConfigError(Exception):
@@ -71,20 +73,20 @@ class Config:
     reranker: RerankerConfig
     generation: GenerationConfig
     # Kept out of repr and `to_dict` so the secret is never printed.
-    openai_api_key: str | None = field(default=None, repr=False)
+    api_key: str | None = field(default=None, repr=False)
 
-    def require_openai_api_key(self) -> str:
-        """Return the API key. Call this only where the OpenAI API is actually used."""
-        if not self.openai_api_key:
+    def require_api_key(self) -> str:
+        """Return the API key. Call this only where the API is actually used."""
+        if not self.api_key:
             raise ConfigError(
                 f"{API_KEY_VAR} is not set. Export it, or copy .env.example to .env and fill it in."
             )
-        return self.openai_api_key
+        return self.api_key
 
     def to_dict(self) -> dict[str, Any]:
         """The resolved settings as plain types, without secrets."""
         data = asdict(self)
-        del data["openai_api_key"]
+        del data["api_key"]
         data["paths"] = {name: str(path) for name, path in data["paths"].items()}
         return data
 
@@ -141,7 +143,7 @@ def load_config(path: str | Path = "config.yaml") -> Config:
         raise ConfigError(f"config file must contain a mapping: {path}")
 
     section_types = get_type_hints(Config)
-    del section_types["openai_api_key"]
+    del section_types["api_key"]
     if unknown := raw.keys() - section_types.keys():
         raise ConfigError(f"config file has unknown sections: {sorted(unknown, key=str)}")
     sections = {
@@ -154,7 +156,7 @@ def load_config(path: str | Path = "config.yaml") -> Config:
     )
 
     api_key = os.environ.get(API_KEY_VAR) or dotenv_values(path.parent / ".env").get(API_KEY_VAR)
-    config = Config(**sections, openai_api_key=api_key or None)
+    config = Config(**sections, api_key=api_key or None)
     _validate(config)
     return config
 

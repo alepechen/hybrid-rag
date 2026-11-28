@@ -26,6 +26,16 @@ class Chunk:
     strategy: str
     content_hash: str
 
+    @property
+    def indexed_text(self) -> str:
+        """The text to embed and BM25-index. `text` itself stays raw.
+
+        The source and header path add keywords and meaning to both searches. The
+        ` | section` part is left out when there is no section.
+        """
+        header = f"{self.source} | {self.section}" if self.section else self.source
+        return f"{header}\n{self.text}"
+
 
 @dataclass
 class ScoredChunk:
