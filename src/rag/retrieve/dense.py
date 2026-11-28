@@ -1,1 +1,40 @@
-"""Dense retrieval from Chroma (Task 2)."""
+"""Dense retrieval from Chroma."""
+
+from chromadb.api.models.Collection import Collection
+
+from rag.ingest.embed import Embedder
+from rag.ingest.index import to_chunk
+from rag.models import ScoredChunk
+
+
+def dense_search(
+    question: str, collection: Collection, embedder: Embedder, k: int
+) -> list[ScoredChunk]:
+    """Return the `k` chunks closest to the question, best first.
+
+    The score is the cosine similarity, `1 - cosine_distance`, so the collection must use
+    cosine distance. It ranges from -1 to 1 and is not a confidence value. The question
+    must be embedded with the same model as the collection, so pass the config's embedder.
+    """
+    [vector] = embedder.embed([question]).vectors
+    result = collection.query(
+        query_embeddings=[vector],
+        n_results=k,
+        include=["documents", "metadatas", "distances"],
+    )
+    # Chroma returns one list per query, and we sent one query.
+    records = zip(
+        result["ids"][0],
+        result["documents"][0],
+        result["metadatas"][0],
+        result["distances"][0],
+        strict=True,
+    )
+    return [
+        ScoredChunk(
+            chunk=to_chunk(chunk_id, document, metadata),
+            score=1.0 - distance,
+            ranks={"dense": rank},
+        )
+        for rank, (chunk_id, document, metadata, distance) in enumerate(records, start=1)
+    ]

@@ -12,7 +12,7 @@ dependencies = [
     "chromadb",
     "openai",
     "rank-bm25",
-    "sentence-transformers",
+    "sentence-transformers>=6.3",
     "langchain-text-splitters",
     "pypdf",
     "pyyaml",

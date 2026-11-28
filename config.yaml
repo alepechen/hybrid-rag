@@ -16,6 +16,7 @@ retrieval:
   rrf_k: 60
   weight_dense: 0.7
   weight_sparse: 0.3
+  use_reranker: true
   rerank_candidates: 20
   final_k: 5
 reranker:

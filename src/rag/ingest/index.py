@@ -27,6 +27,10 @@ NO_SECTION = ""
 NO_PAGE = -1
 
 
+class CollectionNotFoundError(Exception):
+    """The collection to search has not been ingested yet."""
+
+
 def collection_name(strategy: str) -> str:
     return f"chunks_{strategy}"
 
@@ -50,6 +54,17 @@ def create_collection(client: ClientAPI, strategy: str, reset: bool = False) -> 
     return client.get_or_create_collection(
         name, metadata={"hnsw:space": "cosine"}, embedding_function=None
     )
+
+
+def open_collection(client: ClientAPI, strategy: str) -> Collection:
+    """Open an existing collection for reading. Unlike `create_collection`, never creates one."""
+    name = collection_name(strategy)
+    try:
+        return client.get_collection(name, embedding_function=None)
+    except NotFoundError:
+        raise CollectionNotFoundError(
+            f"collection '{name}' not found. Run: rag ingest --strategy {strategy}"
+        ) from None
 
 
 def to_metadata(chunk: Chunk) -> dict[str, str | int]:

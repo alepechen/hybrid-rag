@@ -47,6 +47,7 @@ class RetrievalConfig:
     rrf_k: int
     weight_dense: float
     weight_sparse: float
+    use_reranker: bool
     rerank_candidates: int
     final_k: int
 
@@ -161,11 +162,18 @@ def load_config(path: str | Path = "config.yaml") -> Config:
     return config
 
 
-def apply_overrides(config: Config, strategy: str | None = None, mode: str | None = None) -> Config:
+def apply_overrides(
+    config: Config,
+    strategy: str | None = None,
+    mode: str | None = None,
+    use_reranker: bool | None = None,
+) -> Config:
     """Return a copy of `config` with CLI overrides applied. `None` keeps the file value."""
     if strategy is not None:
         config = replace(config, chunking=replace(config.chunking, strategy=strategy))
     if mode is not None:
         config = replace(config, retrieval=replace(config.retrieval, mode=mode))
+    if use_reranker is not None:
+        config = replace(config, retrieval=replace(config.retrieval, use_reranker=use_reranker))
     _validate(config)
     return config

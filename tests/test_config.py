@@ -35,6 +35,35 @@ def test_overrides_win(config_path: Path) -> None:
     assert original.retrieval.mode == "hybrid"
 
 
+def test_reranker_can_be_turned_off(config_path: Path) -> None:
+    config = load_config(config_path)
+
+    assert config.retrieval.use_reranker is True
+    assert apply_overrides(config, use_reranker=False).retrieval.use_reranker is False
+
+
+@pytest.mark.parametrize(
+    ("file_value", "flags", "resolved"),
+    [
+        ("true", [], "true"),
+        ("true", ["--no-rerank"], "false"),
+        ("false", [], "false"),
+    ],
+)
+def test_cli_no_rerank_flag(
+    config_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    file_value: str,
+    flags: list[str],
+    resolved: str,
+) -> None:
+    text = config_path.read_text()
+    config_path.write_text(text.replace("use_reranker: true", f"use_reranker: {file_value}"))
+
+    assert main(["ask", "x", *flags]) == 0
+    assert f"use_reranker: {resolved}" in capsys.readouterr().out
+
+
 def test_no_overrides_keeps_file_values(config_path: Path) -> None:
     config = load_config(config_path)
 

@@ -39,14 +39,16 @@ class Chunk:
 
 @dataclass
 class ScoredChunk:
-    """A retrieved chunk. `ranks` maps each list name to the chunk's rank in it.
+    """A retrieved chunk, with a record of how each retrieval step placed it.
 
-    Example: `{"dense": 3, "sparse": 1}`.
+    `ranks` holds the 1-based rank under "dense" and "sparse", and the score under "rrf"
+    and "rerank". A key is missing if that step didn't run or didn't return the chunk.
+    Example: `{"dense": 3, "sparse": 1, "rrf": 0.0160, "rerank": 0.98}`.
     """
 
     chunk: Chunk
     score: float
-    ranks: dict[str, int]
+    ranks: dict[str, float]
 
 
 @dataclass
