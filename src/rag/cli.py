@@ -4,11 +4,15 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import yaml
 
 from rag.config import MODES, STRATEGIES, Config, ConfigError, apply_overrides, load_config
-from rag.models import ScoredChunk
+from rag.models import Answer, ScoredChunk
+
+if TYPE_CHECKING:
+    from rag.retrieve.pipeline import Retriever
 
 PREVIEW_CHARS = 80
 MAX_LOCATION_CHARS = 56
@@ -110,23 +114,64 @@ def format_debug_table(results: Sequence[ScoredChunk]) -> str:
     )
 
 
-def _retrieve_only(config: Config, question: str, debug: bool) -> int:
+def format_answer(result: Answer) -> str:
+    """The answer, its numbered sources and the confidence."""
+    sources = [
+        _source_line(number, source) for number, source in enumerate(result.sources, start=1)
+    ]
+    return "\n".join(
+        [result.text, "", "Sources:", *(sources or ["(none)"]), ""]
+        + [f"confidence: {result.confidence:.2f}"]
+    )
+
+
+def _source_line(number: int, result: ScoredChunk) -> str:
+    """`[n] source › section (p. N)`, leaving out what the chunk doesn't have."""
+    line = f"[{number}] {result.chunk.source}"
+    if result.chunk.section:
+        line += f" › {result.chunk.section}"
+    if result.chunk.page is not None:
+        line += f" (p. {result.chunk.page})"
+    return line
+
+
+def _ask(config: Config, question: str, retrieve_only: bool, debug: bool) -> int:
     import openai
 
+    from rag.generate.answer import answer
+    from rag.generate.llm import LLM, LLMError
     from rag.ingest.index import CollectionNotFoundError
     from rag.retrieve.pipeline import Retriever
 
     if not question.strip():
         print("error: the question is empty", file=sys.stderr)
         return 1
-    mode, strategy = config.retrieval.mode, config.chunking.strategy
     try:
         with Retriever(config) as retriever:
-            result = retriever.retrieve(question, mode, strategy)
+            if retrieve_only:
+                _print_retrieval(config, retriever, question, debug)
+            else:
+                result = answer(question, config, retriever, LLM.from_config(config))
+                if debug and result.sources:
+                    print(format_debug_table(result.sources), end="\n\n")
+                print(format_answer(result))
     # `OSError` and `RuntimeError` cover a reranker that can't be downloaded or run.
-    except (ConfigError, CollectionNotFoundError, openai.OpenAIError, OSError, RuntimeError) as e:
-        print(f"error: {e}", file=sys.stderr)
+    except (
+        ConfigError,
+        CollectionNotFoundError,
+        LLMError,
+        openai.OpenAIError,
+        OSError,
+        RuntimeError,
+    ) as error:
+        print(f"error: {error}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _print_retrieval(config: Config, retriever: "Retriever", question: str, debug: bool) -> None:
+    mode, strategy = config.retrieval.mode, config.chunking.strategy
+    result = retriever.retrieve(question, mode, strategy)
 
     reranker = "on" if config.retrieval.use_reranker else "off"
     print(f"mode: {mode} | strategy: {strategy} | reranker: {reranker}\n")
@@ -135,7 +180,6 @@ def _retrieve_only(config: Config, question: str, debug: bool) -> int:
     else:
         print("No matching chunks.")
     print(f"\nconfidence: {result.confidence:.4f}")
-    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -155,8 +199,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     _setup_logging()
     if args.command == "ingest":
         return _ingest(config, reset=args.reset)
-    if args.command == "ask" and args.retrieve_only:
-        return _retrieve_only(config, args.question, debug=args.debug)
+    if args.command == "ask":
+        return _ask(config, args.question, retrieve_only=args.retrieve_only, debug=args.debug)
 
     print(yaml.safe_dump(config.to_dict(), sort_keys=False))
     print("not implemented yet")

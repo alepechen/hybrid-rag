@@ -3,8 +3,17 @@ from pathlib import Path
 
 import pytest
 
+from rag import cli
 from rag.cli import main
-from rag.config import ConfigError, apply_overrides, load_config
+from rag.config import Config, ConfigError, apply_overrides, load_config
+
+
+@pytest.fixture
+def asked_with(monkeypatch: pytest.MonkeyPatch) -> list[Config]:
+    """Records the config that `rag ask` resolved, without running the question."""
+    configs: list[Config] = []
+    monkeypatch.setattr(cli, "_ask", lambda config, *args, **kwargs: configs.append(config) or 0)
+    return configs
 
 
 def test_config_loads(config_path: Path) -> None:
@@ -45,23 +54,23 @@ def test_reranker_can_be_turned_off(config_path: Path) -> None:
 @pytest.mark.parametrize(
     ("file_value", "flags", "resolved"),
     [
-        ("true", [], "true"),
-        ("true", ["--no-rerank"], "false"),
-        ("false", [], "false"),
+        ("true", [], True),
+        ("true", ["--no-rerank"], False),
+        ("false", [], False),
     ],
 )
 def test_cli_no_rerank_flag(
     config_path: Path,
-    capsys: pytest.CaptureFixture[str],
+    asked_with: list[Config],
     file_value: str,
     flags: list[str],
-    resolved: str,
+    resolved: bool,
 ) -> None:
     text = config_path.read_text()
     config_path.write_text(text.replace("use_reranker: true", f"use_reranker: {file_value}"))
 
     assert main(["ask", "x", *flags]) == 0
-    assert f"use_reranker: {resolved}" in capsys.readouterr().out
+    assert asked_with[0].retrieval.use_reranker is resolved
 
 
 def test_no_overrides_keeps_file_values(config_path: Path) -> None:
@@ -120,25 +129,18 @@ def test_api_key_is_never_shown(config_path: Path, monkeypatch: pytest.MonkeyPat
     assert "super-secret" not in str(config.to_dict())
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["ask", "x", "--mode", "dense", "--strategy", "fixed", "--debug"],
-        ["eval"],
-    ],
-)
 def test_cli_stubs_run_without_api_key(
-    config_path: Path, capsys: pytest.CaptureFixture[str], argv: list[str]
+    config_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(argv) == 0
+    assert main(["eval"]) == 0
     assert "not implemented yet" in capsys.readouterr().out
 
 
-def test_cli_override_shows_in_resolved_config(
-    config_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main(["ask", "x", "--mode", "dense"]) == 0
-    assert "mode: dense" in capsys.readouterr().out
+def test_cli_override_reaches_ask(config_path: Path, asked_with: list[Config]) -> None:
+    assert main(["ask", "x", "--mode", "dense", "--strategy", "fixed"]) == 0
+
+    config = asked_with[0]
+    assert (config.retrieval.mode, config.chunking.strategy) == ("dense", "fixed")
 
 
 def test_cli_reports_missing_config(config_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

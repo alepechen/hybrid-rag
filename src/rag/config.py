@@ -56,6 +56,7 @@ class RetrievalConfig:
 class RerankerConfig:
     model: str
     min_confidence: float
+    fallback_sources: int
 
 
 @dataclass(frozen=True)

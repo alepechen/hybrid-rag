@@ -140,9 +140,3 @@ def test_cli_rejects_an_empty_question(retriever, capsys) -> None:
     assert main(["ask", "   ", "--retrieve-only"]) == 1
     assert "question is empty" in capsys.readouterr().err
     assert retriever.calls == []
-
-
-def test_ask_without_retrieve_only_is_still_a_stub(retriever, capsys) -> None:
-    assert main(["ask", "q?"]) == 0
-    assert "not implemented yet" in capsys.readouterr().out
-    assert retriever.calls == []
