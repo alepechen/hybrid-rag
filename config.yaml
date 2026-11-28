@@ -1,0 +1,27 @@
+paths:
+  docs_dir: data/docs
+  chroma_dir: data/chroma
+  cache_dir: data/cache
+chunking:
+  strategy: headers        # fixed | headers
+  chunk_size: 800          # characters
+  chunk_overlap: 120
+embedding:
+  model: text-embedding-3-small
+  batch_size: 100
+retrieval:
+  mode: hybrid             # hybrid | dense | sparse
+  k_dense: 10
+  k_sparse: 10
+  rrf_k: 60
+  weight_dense: 0.7
+  weight_sparse: 0.3
+  rerank_candidates: 20
+  final_k: 5
+reranker:
+  model: cross-encoder/ms-marco-MiniLM-L-6-v2
+  min_confidence: 0.30     # sigmoid of top score; tune in Task 4
+generation:
+  model: gpt-4o
+  temperature: 0
+  max_tokens: 600

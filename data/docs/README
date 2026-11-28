@@ -1,0 +1,7 @@
+This folder holds the corpus, which is committed to the repo:
+
+- 15-30 Markdown files (.md) from a public technical documentation set
+- 2-3 PDF files (.pdf)
+
+The files are added by hand. Do not put generated or made-up documents here.
+This README has no extension, so ingestion does not treat it as part of the corpus.

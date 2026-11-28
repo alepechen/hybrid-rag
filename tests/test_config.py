@@ -1,0 +1,120 @@
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+
+import pytest
+
+from rag.cli import main
+from rag.config import ConfigError, apply_overrides, load_config
+
+
+def test_config_loads(config_path: Path) -> None:
+    config = load_config(config_path)
+
+    assert config.chunking.strategy == "headers"
+    assert config.chunking.chunk_size == 800
+    assert config.retrieval.mode == "hybrid"
+    assert config.retrieval.weight_dense == 0.7
+    assert config.paths.docs_dir == config_path.parent / "data/docs"
+
+
+def test_config_is_frozen(config_path: Path) -> None:
+    config = load_config(config_path)
+
+    with pytest.raises(FrozenInstanceError):
+        config.retrieval.mode = "dense"  # type: ignore[misc]
+
+
+def test_overrides_win(config_path: Path) -> None:
+    original = load_config(config_path)
+
+    config = apply_overrides(original, strategy="fixed", mode="dense")
+
+    assert config.chunking.strategy == "fixed"
+    assert config.retrieval.mode == "dense"
+    assert original.chunking.strategy == "headers"
+    assert original.retrieval.mode == "hybrid"
+
+
+def test_no_overrides_keeps_file_values(config_path: Path) -> None:
+    config = load_config(config_path)
+
+    assert apply_overrides(config) == config
+
+
+def test_invalid_override_is_rejected(config_path: Path) -> None:
+    with pytest.raises(ConfigError, match="retrieval.mode"):
+        apply_overrides(load_config(config_path), mode="magic")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("  rrf_k: 60\n", "", "missing keys"),
+        ("  rrf_k: 60\n", "  rrf_k: 60\n  typo: 1\n", "unknown keys"),
+        ("chunk_size: 800", "chunk_size: big", "wrong type"),
+        ("chunk_overlap: 120", "chunk_overlap: 800", "chunk_overlap"),
+        ("strategy: headers", "strategy: semantic", "chunking.strategy"),
+    ],
+)
+def test_bad_config_gives_clear_error(config_path: Path, old: str, new: str, message: str) -> None:
+    config_path.write_text(config_path.read_text().replace(old, new))
+
+    with pytest.raises(ConfigError, match=message):
+        load_config(config_path)
+
+
+def test_missing_api_key_fails_only_when_required(config_path: Path) -> None:
+    config = load_config(config_path)
+
+    with pytest.raises(ConfigError, match="OPENAI_API_KEY is not set"):
+        config.require_openai_api_key()
+
+
+def test_api_key_is_read_from_dotenv(config_path: Path) -> None:
+    (config_path.parent / ".env").write_text("OPENAI_API_KEY=from-dotenv\n")
+
+    assert load_config(config_path).require_openai_api_key() == "from-dotenv"
+
+
+def test_environment_wins_over_dotenv(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (config_path.parent / ".env").write_text("OPENAI_API_KEY=from-dotenv\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "from-env")
+
+    assert load_config(config_path).require_openai_api_key() == "from-env"
+
+
+def test_api_key_is_never_shown(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "super-secret")
+    config = load_config(config_path)
+
+    assert "super-secret" not in repr(config)
+    assert "super-secret" not in str(config.to_dict())
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["ingest", "--strategy", "fixed", "--reset"],
+        ["ask", "x", "--mode", "dense", "--strategy", "fixed", "--debug"],
+        ["eval"],
+    ],
+)
+def test_cli_stubs_run_without_api_key(
+    config_path: Path, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    assert main(argv) == 0
+    assert "not implemented yet" in capsys.readouterr().out
+
+
+def test_cli_override_shows_in_resolved_config(
+    config_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ask", "x", "--mode", "dense"]) == 0
+    assert "mode: dense" in capsys.readouterr().out
+
+
+def test_cli_reports_missing_config(config_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config_path.unlink()
+
+    assert main(["eval"]) == 1
+    assert "config file not found" in capsys.readouterr().err
