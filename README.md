@@ -1,6 +1,21 @@
 # rag-hybrid
 
-A retrieval-augmented generation (RAG) system that answers questions about a folder of Markdown and PDF files. It searches by meaning (dense embeddings) and by keyword (BM25), merges the two rankings, reranks the results with a cross-encoder, and asks an LLM for a cited answer. If retrieval is too weak, it says it doesn't know without calling the LLM. Retrieval and generation are written by hand; the only LangChain package used is `langchain-text-splitters`.
+A small retrieval-augmented generation (RAG) system that answers questions about a folder of Markdown and PDF files. It searches by meaning (dense embeddings) and by keyword (BM25), merges the two rankings, reranks the results with a cross-encoder, and asks an LLM for a cited answer. If retrieval is too weak, it says it doesn't know without calling the LLM. Retrieval and generation are written by hand; the only LangChain package used is `langchain-text-splitters`.
+
+## Status
+
+| Task                        | Scope                                                         | Status                                  |
+| --------------------------- | ------------------------------------------------------------- | --------------------------------------- |
+| 0. Setup                    | Package, config, shared models, CLI                           | Done                                    |
+| 1. Ingestion                | Loaders, two chunkers, dedup, cached embeddings, Chroma index | Done                                    |
+| 2. Retrieval                | Dense, BM25, weighted RRF, cross-encoder reranker             | Done                                    |
+| 3. Generation               | Confidence gate, grounded prompt, LLM call, `rag ask` output  | Implemented; final manual check pending |
+| 4. Evaluation               | 15-question retrieval and end-to-end eval                     | Retrieval eval done; end-to-end not run |
+| 5. README and stretch goals | Final write-up with results                                   | Not started                             |
+
+The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
+
+**One change from the original plan:** the project uses Gemini instead of OpenAI, through Gemini's OpenAI-compatible endpoint. It still uses the `openai` package.
 
 ## Quickstart
 
@@ -26,6 +41,9 @@ The first question downloads the reranker model (about 90 MB).
 | `rag ask "..." --mode hybrid\|dense\|sparse`       | Chooses the retrieval mode                           |
 | `rag ask "..." --strategy fixed\|headers`          | Chooses which collection to search                   |
 | `rag ask "..." --no-rerank`                        | Keeps the order from before reranking                |
+| `rag eval --retrieval-only`                        | Scores retrieval on the 15 questions; no LLM calls   |
+| `rag eval`                                         | Also runs the end-to-end pass (about 15 LLM calls)   |
+| `rag eval --validate`                              | Checks `eval/questions.yaml` against the documents   |
 
 Tunable settings, such as chunk sizes, k values, model names and thresholds, are in [`config.yaml`](config.yaml).
 
@@ -53,6 +71,61 @@ This is the default `hybrid` path. `dense` and `sparse` modes use one search and
 
 `src/rag/config.py`, `models.py` and `cli.py` hold the settings, shared data models and command line.
 
+## What's built
+
+### Setup (Task 0)
+
+The project is an installable package with a `rag` command. Settings load into frozen dataclasses, and missing, unknown or mistyped config keys are rejected. The API key is read from the environment or `.env` and is left out of printed config. It is only required when a command calls the API.
+
+### Ingestion (Task 1)
+
+- **Loading:** reads `.md` and `.pdf` files, PDFs page by page. Unsupported files, unreadable files and PDFs with no text are logged and skipped.
+- **Chunking:** `fixed` uses sliding windows of characters. `headers` splits Markdown on `#`, `##` and `###`, records the header path, and splits long sections further. It keeps the original indentation, so code and YAML examples stay intact.
+- **Dedup:** drops chunks whose text matches an earlier one, ignoring case and whitespace.
+- **Embeddings:** sent in batches, with up to 3 retries, and cached in SQLite. Unchanged text isn't embedded again.
+- **Indexing:** each strategy has its own Chroma collection (`chunks_fixed`, `chunks_headers`). Chunk IDs come from the strategy, file and position, so re-ingesting unchanged files gives the same IDs.
+
+`rag ingest` without `--reset` doesn't remove old records, such as those from a deleted file. `make ingest` resets both collections.
+
+### Retrieval (Task 2)
+
+- **Dense:** cosine similarity search in Chroma.
+- **Sparse:** BM25, built in memory from the Chroma collection. The tokenizer keeps identifiers such as `max_retries`, `server.port` and `ERR-429` whole.
+- **Fusion:** weighted reciprocal rank fusion (RRF). Ties go to the better dense rank.
+- **Reranking:** `ms-marco-MiniLM-L-6-v2` rescores the candidates and keeps the top 5. A sigmoid puts its scores between 0 and 1, and the top score is the confidence. With `--no-rerank`, the order is unchanged but the model still scores the returned chunks to get that value.
+
+The reranker runs on the CPU in float64. On the arm64 Mac used for development (macOS 13.7), float32 returned only NaN. float64 gave correct scores but was about 3x slower.
+
+### Generation (Task 3)
+
+1. **Gate:** if confidence is below `reranker.min_confidence`, or nothing is retrieved, the LLM isn't called. The reply is `I don't know based on the provided documents.` with up to 3 places to check.
+2. **Prompt:** the retrieved chunks are numbered from `[1]`, each labelled with its file and section or page. The system prompt tells the model to use only these blocks, cite them, copy identifiers exactly and answer in at most 6 sentences.
+3. **LLM call:** one request to `gemini-3.8-flash` at temperature 0. Connection, rate-limit and server errors are retried once. Other API errors aren't retried.
+4. **Status:** a reply starting with `I don't know` is marked `insufficient_context`; any other reply is `answered`.
+5. **Output:** the answer, the sources and the confidence. When the LLM is called, every chunk sent to it is listed, whether or not the answer cites it.
+
+Example output from a development run:
+
+```
+A `RedirectResponse` uses a 307 status code (Temporary Redirect) by default [1].
+
+Sources:
+[1] custom-response.md › Custom Response - HTML, Stream, File, others > Available responses > `RedirectResponse`
+[2] additional-status-codes.md › Additional Status Codes
+[3] additional-status-codes.md › Additional Status Codes > Additional status codes
+[4] custom-response.md › Custom Response - HTML, Stream, File, others > Default response class
+[5] additional-responses.md › Additional Responses in OpenAPI > Combining information
+
+confidence: 1.00
+```
+
+### Evaluation (Task 4)
+
+- **Questions:** [`eval/questions.yaml`](eval/questions.yaml) has 15 hand-labelled questions: 6 `lookup`, 5 `keyword`, 2 `multi_section` and 2 `unanswerable`. Each answerable question lists evidence as a source file plus a short phrase from it. A retrieved chunk is relevant if its source matches and its text contains the phrase, so one set of labels scores both chunking strategies. `rag eval --validate` fails if a phrase isn't in its file.
+- **Retrieval matrix:** 2 strategies × 3 modes × reranker on/off, scored with hit@5 and MRR@5 on the 13 answerable questions. A `multi_section` question is a hit only if all its evidence is in the top 5, and its reciprocal rank uses the rank by which all of it has been seen.
+- **End-to-end pass:** all 15 questions go through `answer()` with the default config. It counts correct refusals, false refusals and answers with no `[n]` citation. It also suggests a `min_confidence` from the confidence of the answerable and unanswerable questions. You update `config.yaml` by hand.
+- **Output:** each run writes `eval/results/<timestamp>.md` and `.json` (git-ignored) and prints the Markdown.
+
 ## Design decisions
 
 - **Hybrid search:** dense search can miss exact identifiers, while BM25 can miss paraphrases. Using both covers each one's weak spot.
@@ -66,9 +139,33 @@ This is the default `hybrid` path. `dense` and `sparse` modes use one search and
 
 ## Testing
 
-Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 215 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
+Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 233 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
 
-There are no retrieval quality results yet. These come with Task 4.
+## Results
+
+Retrieval only, from `rag eval --retrieval-only` (13 answerable questions, so one question is about 8 points of hit@5; small differences are noise). The end-to-end pass hasn't been run yet, so `min_confidence` is still untuned.
+
+| strategy | mode   | reranker | hit@5 | MRR@5 |
+| -------- | ------ | -------- | ----- | ----- |
+| fixed    | hybrid | on       | 0.85  | 0.63  |
+| fixed    | hybrid | off      | 0.85  | 0.63  |
+| fixed    | dense  | on       | 0.77  | 0.62  |
+| fixed    | dense  | off      | 0.85  | 0.64  |
+| fixed    | sparse | on       | 0.92  | 0.66  |
+| fixed    | sparse | off      | 0.77  | 0.50  |
+| headers  | hybrid | on       | 0.85  | 0.73  |
+| headers  | hybrid | off      | 0.85  | 0.65  |
+| headers  | dense  | on       | 0.85  | 0.73  |
+| headers  | dense  | off      | 0.85  | 0.67  |
+| headers  | sparse | on       | 0.85  | 0.73  |
+| headers  | sparse | off      | 0.77  | 0.48  |
+
+What the numbers show:
+
+- **Reranking** raises MRR in every pair except `fixed` + `hybrid` (a tie) and `fixed` + `dense`, where MRR is about the same and hit@5 drops. The gain is largest for sparse search (0.48 to 0.73 with `headers`).
+- **Hybrid** does not beat dense or sparse search on this corpus, and I haven't shown the expected advantage on `keyword` questions. The corpus is small (154 and 189 chunks) and the keyword questions are easy.
+- **`headers` vs `fixed`:** `headers` has the higher MRR when the reranker is on (0.73 against 0.62–0.66), and a steadier hit@5 (0.85 in every mode, while `fixed` ranges from 0.77 to 0.92).
+- **`multi_section`** questions mostly fail. For both, the first evidence item is found at rank 3 and the second isn't in the top 5.
 
 ## Limitations
 
@@ -77,4 +174,27 @@ There are no retrieval quality results yet. These come with Task 4.
 - **Citations:** the prompt asks for them, but the code doesn't check them yet. `Answer.citations` and `Answer.warnings` are always empty.
 - **Refusal detection:** the status depends on the reply starting with exactly `I don't know`.
 - **Token limit:** replies may be cut off or come back empty at `max_tokens: 600`. In one small test, Gemini reported about 400 tokens beyond the prompt and answer, probably hidden "thinking" tokens. Whether they count toward the limit hasn't been tested.
+- **Small evaluation set:** 15 questions, 13 of them scored for retrieval, written by one person from the same documents they test. The `unanswerable` questions are only 2, and one (GraphQL) scored a retrieval confidence of 0.56 in a quick check, above the 0.30 gate.
 - **One provider:** only Gemini is supported. Development used a free-tier key, whose rate limits can slow ingestion.
+
+## Next steps
+
+First, finish the current plan:
+
+1. Re-run `make ingest` after any change to `data/docs/`, then do the Task 3 manual check.
+2. Run `rag eval` for the end-to-end pass, update `min_confidence` in `config.yaml` and add the results here.
+
+Left out of the minimal generation step:
+
+- Parsing citations and flagging missing or out-of-range ones
+- Using an LLM judge to check that each citation supports its sentence
+- `--json` output
+- A structured refusal format
+
+Later phases:
+
+- Semantic chunking
+- Near-duplicate removal
+- A composite confidence score
+- A set of 50 or more reference questions, with faithfulness metrics
+- A FastAPI service, dashboard and Docker setup

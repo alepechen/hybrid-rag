@@ -36,7 +36,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ask.add_argument("--debug", action="store_true", help="show retrieval details")
 
-    commands.add_parser("eval", help="run the evaluation")
+    evaluate = commands.add_parser("eval", help="run the evaluation")
+    evaluate.add_argument(
+        "--validate", action="store_true", help="check eval/questions.yaml against the documents"
+    )
+    evaluate.add_argument(
+        "--retrieval-only", action="store_true", help="skip the end-to-end pass (no LLM calls)"
+    )
     return parser
 
 
@@ -169,6 +175,62 @@ def _ask(config: Config, question: str, retrieve_only: bool, debug: bool) -> int
     return 0
 
 
+def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
+    import openai
+
+    from rag.eval.questions import load_questions, validate_questions
+    from rag.eval.runner import run_end_to_end, run_matrix, write_results
+    from rag.generate.answer import answer
+    from rag.generate.llm import LLM, LLMError
+    from rag.ingest.index import CollectionNotFoundError
+    from rag.retrieve.pipeline import Retriever
+
+    eval_dir = config.paths.docs_dir.parent.parent / "eval"
+    path = eval_dir / "questions.yaml"
+    problems = validate_questions(path, config.paths.docs_dir)
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems or validate_only:
+        print(f"{path}: {len(problems)} problem(s)" if problems else f"{path}: valid")
+        return 1 if problems else 0
+    questions = load_questions(path)
+    if not questions:
+        print(f"error: {path} has no questions", file=sys.stderr)
+        return 1
+
+    def progress(message: str) -> None:
+        print(f"  {message}", file=sys.stderr)
+
+    try:
+        with Retriever(config) as retriever:
+            print("Retrieval matrix:", file=sys.stderr)
+            runs = run_matrix(retriever, questions, progress)
+            rows = None
+            if not retrieval_only:
+                print("End to end:", file=sys.stderr)
+                llm = LLM.from_config(config)
+                rows = run_end_to_end(
+                    config,
+                    questions,
+                    lambda question: answer(question, config, retriever, llm),
+                    progress,
+                )
+    except (
+        ConfigError,
+        CollectionNotFoundError,
+        LLMError,
+        openai.OpenAIError,
+        OSError,
+        RuntimeError,
+    ) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    saved, markdown = write_results(eval_dir / "results", runs, rows, config)
+    print(markdown)
+    print(f"Saved {saved} and its .json", file=sys.stderr)
+    return 0
+
+
 def _print_retrieval(config: Config, retriever: "Retriever", question: str, debug: bool) -> None:
     mode, strategy = config.retrieval.mode, config.chunking.strategy
     result = retriever.retrieve(question, mode, strategy)
@@ -201,6 +263,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _ingest(config, reset=args.reset)
     if args.command == "ask":
         return _ask(config, args.question, retrieve_only=args.retrieve_only, debug=args.debug)
+    if args.command == "eval":
+        return _eval(config, validate_only=args.validate, retrieval_only=args.retrieval_only)
 
     print(yaml.safe_dump(config.to_dict(), sort_keys=False))
     print("not implemented yet")

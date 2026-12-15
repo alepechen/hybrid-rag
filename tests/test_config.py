@@ -129,11 +129,11 @@ def test_api_key_is_never_shown(config_path: Path, monkeypatch: pytest.MonkeyPat
     assert "super-secret" not in str(config.to_dict())
 
 
-def test_cli_stubs_run_without_api_key(
+def test_eval_reports_a_missing_questions_file(
     config_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["eval"]) == 0
-    assert "not implemented yet" in capsys.readouterr().out
+    assert main(["eval"]) == 1
+    assert "cannot read" in capsys.readouterr().err
 
 
 def test_cli_override_reaches_ask(config_path: Path, asked_with: list[Config]) -> None:

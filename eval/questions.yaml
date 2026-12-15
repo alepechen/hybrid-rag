@@ -1,3 +1,115 @@
-# Hand-labelled evaluation questions. The schema, a worked example and a validator
-# are added in Task 4.
-[]
+# Hand-labelled evaluation questions. Target mix: 6 lookup, 5 keyword, 2 multi_section,
+# 2-3 unanswerable (15 in total). Validate with: rag eval --validate
+#
+# - id:        unique, e.g. q01
+#   type:      lookup | keyword | multi_section | unanswerable
+#   question:  the question as a user would ask it
+#   evidence:  chunks that answer it (leave out for unanswerable).
+#     - source:   file name under data/docs/
+#       contains: a 3-8 word phrase copied from that file. Case and whitespace are
+#                 ignored. A retrieved chunk is relevant if it comes from `source` and
+#                 contains the phrase. multi_section needs 2+ items, all of which must
+#                 appear in the top 5 to count as a hit.
+
+- id: q01
+  type: lookup
+  question: What status code does a RedirectResponse use by default?
+  evidence:
+    - source: custom-response.md
+      contains: "307 status code (Temporary Redirect)"
+
+- id: q02
+  type: lookup
+  question: What response does FastAPI return when a request body is larger than the limit?
+  evidence:
+    - source: request-body-limits.md
+      contains: "413 Content Too Large"
+
+- id: q03
+  type: lookup
+  question: How can I set a cookie without returning a Response object directly?
+  evidence:
+    - source: response-cookies.md
+      contains: "set cookies in that *temporary* response object"
+
+- id: q04
+  type: lookup
+  question: How do I make custom response headers visible to a client running in a browser?
+  evidence:
+    - source: response-headers.md
+      contains: "add them to your CORS configurations"
+
+- id: q05
+  type: lookup
+  question: When does the code before the yield in a lifespan function run?
+  evidence:
+    - source: events2.pdf
+      contains: "before the `yield`, will be executed"
+
+- id: q06
+  type: lookup
+  question: How do I run the server when a proxy strips a path prefix before forwarding requests?
+  evidence:
+    - source: behind-a-proxy.md
+      contains: "configure the server with `fastapi run --root-path`"
+
+- id: q07
+  type: keyword
+  question: What does the --forwarded-allow-ips option do?
+  evidence:
+    - source: behind-a-proxy.md
+      contains: "pass the IP addresses that should be trusted"
+
+- id: q08
+  type: keyword
+  question: What does FASTAPI_OTEL_AUTO_CONFIGURE=true enable?
+  evidence:
+    - source: opentelemetry.md
+      contains: "enables FastAPI's automatic exporter setup"
+
+- id: q09
+  type: keyword
+  question: What does max_part_size limit?
+  evidence:
+    - source: request-body-limits.md
+      contains: "maximum size in bytes of each text field"
+
+- id: q10
+  type: keyword
+  question: When does the exit code of a dependency run with Depends(scope="function")?
+  evidence:
+    - source: advanced-dependencies.md
+      contains: 'Using `Depends(scope="function")`, the exit code after'
+
+- id: q11
+  type: keyword
+  question: Does TrustedHostMiddleware support wildcard domains in allowed_hosts?
+  evidence:
+    - source: middleware.md
+      contains: "Wildcard domains such as `*.example.com` are supported"
+
+- id: q12
+  type: multi_section
+  question: How can I set both the status code and the headers of the response without returning a Response directly?
+  evidence:
+    - source: response-change-status-code.md
+      contains: "set the `status_code` in that *temporary* response object"
+    - source: response-headers.md
+      contains: "set headers in that *temporary* response object"
+
+- id: q13
+  type: multi_section
+  question: I return a JSONResponse with status code 201 directly. Will it appear in the OpenAPI docs, and how do I document it?
+  evidence:
+    - source: additional-status-codes.md
+      contains: "they won't be included in the OpenAPI schema"
+    - source: additional-responses.md
+      contains: "status code `404` that uses a Pydantic model"
+
+- id: q14
+  type: unanswerable
+  question: How do I deploy a FastAPI app to Kubernetes with a Helm chart?
+
+- id: q15
+  type: unanswerable
+  question: How do I add GraphQL support to a FastAPI app?
