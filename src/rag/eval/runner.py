@@ -42,7 +42,7 @@ def run_matrix(
     questions: Sequence[Question],
     progress: Callable[[str], None] = lambda message: None,
 ) -> list[RunResult]:
-    """Every strategy x mode x reranker setting (12), scored on the answerable questions."""
+    """Every strategy x mode x reranker setting (18), scored on the answerable questions."""
     answerable = [q for q in questions if q.evidence]
     runs = []
     for strategy, mode, rerank in itertools.product(STRATEGIES, MODES, (True, False)):

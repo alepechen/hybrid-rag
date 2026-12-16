@@ -91,7 +91,11 @@ def test_invalid_override_is_rejected(config_path: Path) -> None:
         ("  rrf_k: 60\n", "  rrf_k: 60\n  typo: 1\n", "unknown keys"),
         ("chunk_size: 800", "chunk_size: big", "wrong type"),
         ("chunk_overlap: 120", "chunk_overlap: 800", "chunk_overlap"),
-        ("strategy: headers", "strategy: semantic", "chunking.strategy"),
+        ("strategy: headers", "strategy: bogus", "chunking.strategy"),
+        ("percentile: 95", "percentile: 120", "semantic_breakpoint_percentile"),
+        ("semantic_min_chars: 200", "semantic_min_chars: 800", "semantic_min_chars"),
+        ("near_dup_threshold: 0.95", "near_dup_threshold: 1.5", "near_dup_threshold"),
+        ("  near_dup_threshold: 0.95", "  near_dup: 0.95", "dedup"),
     ],
 )
 def test_bad_config_gives_clear_error(config_path: Path, old: str, new: str, message: str) -> None:

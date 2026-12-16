@@ -3,9 +3,13 @@ paths:
   chroma_dir: data/chroma
   cache_dir: data/cache
 chunking:
-  strategy: headers        # fixed | headers
+  strategy: headers        # fixed | headers | semantic
   chunk_size: 800          # characters
   chunk_overlap: 120
+  semantic_breakpoint_percentile: 95  # split where the sentence distance is above this percentile
+  semantic_min_chars: 200            # semantic chunks shorter than this join a neighbour
+dedup:
+  near_dup_threshold: 0.95  # drop a chunk whose embedding is more similar than this to a kept one
 embedding:
   model: gemini-embedding-001
   batch_size: 100

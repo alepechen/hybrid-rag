@@ -17,7 +17,7 @@ from chromadb.errors import NotFoundError
 
 from rag.config import Config
 from rag.ingest.chunkers import chunk_document
-from rag.ingest.dedup import deduplicate
+from rag.ingest.dedup import deduplicate, near_deduplicate
 from rag.ingest.embed import Embedder
 from rag.ingest.loaders import load_documents
 from rag.models import Chunk
@@ -129,7 +129,9 @@ class IngestSummary:
     documents_skipped: int
     chunks_created: int
     duplicates_dropped: int
+    near_duplicates_dropped: int
     average_chunk_length: float
+    min_chunk_length: int
     max_chunk_length: int
     cache_hits: int
     cache_misses: int
@@ -140,12 +142,14 @@ class IngestSummary:
             ("documents skipped", self.documents_skipped),
             ("chunks created", self.chunks_created),
             ("duplicates dropped", self.duplicates_dropped),
+            ("near-duplicates dropped", self.near_duplicates_dropped),
             ("average chunk length", f"{self.average_chunk_length:.0f}"),
+            ("minimum chunk length", self.min_chunk_length),
             ("maximum chunk length", self.max_chunk_length),
             ("cache hits", self.cache_hits),
             ("cache misses", self.cache_misses),
         ]
-        return "\n".join(f"{label + ':':<22}{value}" for label, value in rows)
+        return "\n".join(f"{label + ':':<25}{value}" for label, value in rows)
 
 
 def run_ingest(config: Config, embedder: Embedder, reset: bool = False) -> IngestSummary:
@@ -156,26 +160,35 @@ def run_ingest(config: Config, embedder: Embedder, reset: bool = False) -> Inges
     """
     strategy = config.chunking.strategy
     loaded = load_documents(config.paths.docs_dir)
+    # Only the semantic chunker embeds while chunking. Its cache counts join the summary.
+    sentence_embeddings = None
+    if strategy == "semantic":
+        from rag.ingest.semantic import CachedEmbeddings  # slow to import
+
+        sentence_embeddings = CachedEmbeddings(embedder)
     chunks = [
         chunk
         for document in loaded.documents
-        for chunk in chunk_document(document, config.chunking)
+        for chunk in chunk_document(document, config.chunking, sentence_embeddings)
     ]
     unique = deduplicate(chunks)
     embedded = embedder.embed([chunk.indexed_text for chunk in unique.kept])
+    distinct = near_deduplicate(unique.kept, embedded.vectors, config.dedup.near_dup_threshold)
 
     client = open_client(config.paths.chroma_dir)
     collection = create_collection(client, strategy, reset=reset)
-    upsert_chunks(client, collection, unique.kept, embedded.vectors)
+    upsert_chunks(client, collection, distinct.kept, distinct.vectors)
 
-    lengths = [len(chunk.text) for chunk in unique.kept]
+    lengths = [len(chunk.text) for chunk in distinct.kept]
     return IngestSummary(
         documents_loaded=len(loaded.documents),
         documents_skipped=len(loaded.skipped),
         chunks_created=len(chunks),
         duplicates_dropped=len(unique.dropped),
+        near_duplicates_dropped=len(distinct.dropped),
         average_chunk_length=sum(lengths) / len(lengths) if lengths else 0.0,
+        min_chunk_length=min(lengths, default=0),
         max_chunk_length=max(lengths, default=0),
-        cache_hits=embedded.hits,
-        cache_misses=embedded.misses,
+        cache_hits=embedded.hits + (sentence_embeddings.hits if sentence_embeddings else 0),
+        cache_misses=embedded.misses + (sentence_embeddings.misses if sentence_embeddings else 0),
     )

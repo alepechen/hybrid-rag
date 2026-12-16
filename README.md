@@ -1,6 +1,6 @@
 # rag-hybrid
 
-A small retrieval-augmented generation (RAG) system that answers questions about a folder of Markdown and PDF files. It searches by meaning (dense embeddings) and by keyword (BM25), merges the two rankings, reranks the results with a cross-encoder, and asks an LLM for a cited answer. If retrieval is too weak, it says it doesn't know without calling the LLM. Retrieval and generation are written by hand; the only LangChain package used is `langchain-text-splitters`.
+A small retrieval-augmented generation (RAG) system that answers questions about a folder of Markdown and PDF files. It searches by meaning (dense embeddings) and by keyword (BM25), merges the two rankings, reranks the results with a cross-encoder, and asks an LLM for a cited answer. If retrieval is too weak, it says it doesn't know without calling the LLM. Retrieval and generation are written by hand; the only LangChain packages used are `langchain-text-splitters` and, for semantic chunking, `langchain-experimental`.
 
 ## Status
 
@@ -13,6 +13,7 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 | 4. Evaluation               | 15-question retrieval and end-to-end eval                     | Retrieval eval done; end-to-end not run |
 | 5. README and stretch goals | Final write-up with results                                   | Not started                             |
 | 6. Tracing                  | Optional Langfuse traces: spans, tokens, grouping, trace link | Implemented; manual check pending       |
+| 7. Chunking and dedup       | Semantic chunker, near-duplicate removal (no processed copies) | Implemented; not yet run on the corpus  |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
 
@@ -25,7 +26,7 @@ Requires Python 3.11 or later. Run these in a virtual environment, from the repo
 ```sh
 make install
 cp .env.example .env    # then set GEMINI_KEY in .env
-make ingest             # rebuilds both collections
+make ingest             # rebuilds all three collections
 make ask Q="What HTTP status code does a RedirectResponse use by default?"
 make test               # needs no API key
 make lint
@@ -35,12 +36,12 @@ The first question downloads the reranker model (about 90 MB).
 
 | Command                                            | What it does                                         |
 | -------------------------------------------------- | ---------------------------------------------------- |
-| `rag ingest [--strategy fixed\|headers] [--reset]` | Indexes the files in `data/docs/`                    |
+| `rag ingest [--strategy fixed\|headers\|semantic] [--reset]` | Indexes the files in `data/docs/`                    |
 | `rag ask "..."`                                    | Prints an answer, its sources and a confidence value |
 | `rag ask "..." --retrieve-only`                    | Shows the retrieved chunks without calling the LLM   |
 | `rag ask "..." --debug`                            | Also shows how each retrieval step ranked the chunks |
 | `rag ask "..." --mode hybrid\|dense\|sparse`       | Chooses the retrieval mode                           |
-| `rag ask "..." --strategy fixed\|headers`          | Chooses which collection to search                   |
+| `rag ask "..." --strategy fixed\|headers\|semantic` | Chooses which collection to search                   |
 | `rag ask "..." --no-rerank`                        | Keeps the order from before reranking                |
 | `rag eval --retrieval-only`                        | Scores retrieval on the 15 questions; no LLM calls   |
 | `rag eval`                                         | Also runs the end-to-end pass (about 15 LLM calls)   |
@@ -84,9 +85,17 @@ The project is an installable package with a `rag` command. Settings load into f
 - **Chunking:** `fixed` uses sliding windows of characters. `headers` splits Markdown on `#`, `##` and `###`, records the header path, and splits long sections further. It keeps the original indentation, so code and YAML examples stay intact.
 - **Dedup:** drops chunks whose text matches an earlier one, ignoring case and whitespace.
 - **Embeddings:** sent in batches, with up to 3 retries, and cached in SQLite. Unchanged text isn't embedded again.
-- **Indexing:** each strategy has its own Chroma collection (`chunks_fixed`, `chunks_headers`). Chunk IDs come from the strategy, file and position, so re-ingesting unchanged files gives the same IDs.
+- **Indexing:** each strategy has its own Chroma collection (`chunks_fixed`, `chunks_headers`, `chunks_semantic`). Chunk IDs come from the strategy, file and position, so re-ingesting unchanged files gives the same IDs.
 
-`rag ingest` without `--reset` doesn't remove old records, such as those from a deleted file. `make ingest` resets both collections.
+`rag ingest` without `--reset` doesn't remove old records, such as those from a deleted file. `make ingest` resets all three collections.
+
+### Chunking and dedup upgrades (Task 7)
+
+- **Semantic chunking:** `semantic` uses LangChain's `SemanticChunker` (`langchain-experimental`, pinned to an exact version). It embeds each sentence with its neighbours and splits where the distance between neighbours is above the `chunking.semantic_breakpoint_percentile` (95) of the document. Embeddings go through the SQLite cache, so a second ingest makes no API calls.
+- **Details:** fenced code blocks are swapped for a placeholder before chunking, so code is never cut at its periods. Chunks shorter than `chunking.semantic_min_chars` (200) join a neighbour, and chunks longer than `chunk_size` are split again. Chunks keep the original newlines and indentation. A Markdown chunk's `section` is the header path in force where its content starts, and a PDF chunk keeps its page number.
+- **Near-duplicates:** after the exact-hash check, a chunk is dropped if its embedding has a cosine similarity above `dedup.near_dup_threshold` (0.95) with a chunk already kept. The first one stays, and each drop logs both chunk IDs and the similarity. This applies to every strategy. `rag ingest` prints the number dropped and the minimum, average and maximum chunk length.
+- **Eval:** `rag eval` now has 18 retrieval rows (3 strategies × 3 modes × reranker on/off), so run `make ingest` first.
+- **Not done:** the plan's processed copies (`data/processed/`) were left out. Re-chunking still re-parses the raw files.
 
 ### Retrieval (Task 2)
 
@@ -122,8 +131,8 @@ confidence: 1.00
 
 ### Evaluation (Task 4)
 
-- **Questions:** [`eval/questions.yaml`](eval/questions.yaml) has 15 hand-labelled questions: 6 `lookup`, 5 `keyword`, 2 `multi_section` and 2 `unanswerable`. Each answerable question lists evidence as a source file plus a short phrase from it. A retrieved chunk is relevant if its source matches and its text contains the phrase, so one set of labels scores both chunking strategies. `rag eval --validate` fails if a phrase isn't in its file.
-- **Retrieval matrix:** 2 strategies × 3 modes × reranker on/off, scored with hit@5 and MRR@5 on the 13 answerable questions. A `multi_section` question is a hit only if all its evidence is in the top 5, and its reciprocal rank uses the rank by which all of it has been seen.
+- **Questions:** [`eval/questions.yaml`](eval/questions.yaml) has 15 hand-labelled questions: 6 `lookup`, 5 `keyword`, 2 `multi_section` and 2 `unanswerable`. Each answerable question lists evidence as a source file plus a short phrase from it. A retrieved chunk is relevant if its source matches and its text contains the phrase, so one set of labels scores every chunking strategy. `rag eval --validate` fails if a phrase isn't in its file.
+- **Retrieval matrix:** 3 strategies × 3 modes × reranker on/off, scored with hit@5 and MRR@5 on the 13 answerable questions. A `multi_section` question is a hit only if all its evidence is in the top 5, and its reciprocal rank uses the rank by which all of it has been seen.
 - **End-to-end pass:** all 15 questions go through `answer()` with the default config. It counts correct refusals, false refusals and answers with no `[n]` citation. It also suggests a `min_confidence` from the confidence of the answerable and unanswerable questions. You update `config.yaml` by hand.
 - **Output:** each run writes `eval/results/<timestamp>.md` and `.json` (git-ignored) and prints the Markdown.
 
@@ -175,7 +184,7 @@ Replace the placeholders with the prices on Google's pricing page if you move to
 
 ## Testing
 
-Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 233 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
+Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 274 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
 
 ## Results
 
@@ -206,7 +215,8 @@ What the numbers show:
 ## Limitations
 
 - **PDF structure:** PDFs have no reliable headers, so the `headers` strategy splits them recursively page by page, with no section path.
-- **Duplicates:** only chunks with the same text after lowercasing and collapsing whitespace are caught.
+- **Duplicates:** exact duplicates are chunks with the same text after lowercasing and collapsing whitespace. Near-duplicates use a 0.95 cosine threshold on embeddings that include the source and section, which is untuned. Dedup only compares chunks within one ingest run.
+- **Semantic chunking:** `langchain-experimental` is unmaintained, so it is pinned to 0.4.2. Text without sentence punctuation (tables, lists) comes out as long chunks that are split by size. The semantic strategy has not been evaluated yet.
 - **Citations:** the prompt asks for them, but the code doesn't check them yet. `Answer.citations` and `Answer.warnings` are always empty.
 - **Refusal detection:** the status depends on the reply starting with exactly `I don't know`.
 - **Token limit:** by default Gemini spent about 440 hidden "thinking" tokens on a 36-token answer, which could use up `max_tokens: 600`. `generation.reasoning_effort: none` turns thinking off (`minimal` is rejected by the endpoint). An empty reply, or one cut off at the limit, is now an error with a warning and is never shown as an answer.
@@ -218,8 +228,8 @@ What the numbers show:
 
 First, finish the current plan:
 
-1. Re-run `make ingest` after any change to `data/docs/`, then do the Task 3 manual check.
-2. Run `rag eval` for the end-to-end pass, update `min_confidence` in `config.yaml` and add the results here.
+1. Run `make ingest` to build `chunks_semantic` (it embeds every sentence once; later runs use the cache), then do the Task 3 manual check.
+2. Run `rag eval` (now 18 retrieval rows) for the end-to-end pass, update `min_confidence` in `config.yaml` and add the results here, including the `semantic` rows.
 
 Left out of the minimal generation step:
 

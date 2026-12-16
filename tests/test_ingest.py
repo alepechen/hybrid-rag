@@ -1,3 +1,4 @@
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,13 @@ from rag.ingest.embed import Embedder, EmbedResult
 from rag.ingest.index import create_collection, open_client, run_ingest
 
 
+def one_hot(text: str) -> list[float]:
+    """A vector for each text that is orthogonal to the others, so nothing is a near-duplicate."""
+    vector = [0.0] * 4096
+    vector[zlib.crc32(text.encode()) % 4096] = 1.0
+    return vector
+
+
 class FakeEmbeddingClient:
     """Stands in for the API client, and records every text it is asked to embed."""
 
@@ -18,7 +26,7 @@ class FakeEmbeddingClient:
 
     def create(self, model: str, input: list[str]):
         self.sent += input
-        data = [SimpleNamespace(index=i, embedding=[1.0, len(t)]) for i, t in enumerate(input)]
+        data = [SimpleNamespace(index=i, embedding=one_hot(t)) for i, t in enumerate(input)]
         return SimpleNamespace(data=data)
 
 
@@ -47,6 +55,7 @@ def test_summary_counts(config_path: Path, corpus: Path) -> None:
 
     assert (summary.documents_loaded, summary.documents_skipped) == (2, 1)
     assert (summary.chunks_created, summary.duplicates_dropped) == (3, 1)
+    assert summary.near_duplicates_dropped == 0
     assert summary.average_chunk_length == (17 + 22) / 2
     assert summary.max_chunk_length == 22
     assert (summary.cache_hits, summary.cache_misses) == (0, 2)
@@ -114,7 +123,11 @@ def test_cli_prints_summary(
 
     out = capsys.readouterr().out
     assert "Ingested into chunks_fixed" in out
-    for line in ["documents loaded:     2", "documents skipped:    1", "cache misses:         2"]:
+    for line in [
+        "documents loaded:        2",
+        "documents skipped:       1",
+        "cache misses:            2",
+    ]:
         assert line in out
 
 
@@ -123,3 +136,47 @@ def test_cli_without_key_gives_clear_error(
 ) -> None:
     assert main(["ingest"]) == 1
     assert "error: GEMINI_KEY is not set" in capsys.readouterr().err
+
+
+def test_near_duplicate_chunks_are_dropped_and_counted(config_path: Path, corpus: Path) -> None:
+    class SimilarClient(FakeEmbeddingClient):
+        def create(self, model: str, input: list[str]):
+            self.sent += input
+            # The B section's text gets a vector 0.97 similar to the first chunk's.
+            vectors = {"a.md | A": [1.0, 0.0], "a.md | B": [0.97, 0.243]}
+            data = [
+                SimpleNamespace(index=i, embedding=vectors[t.split("\n")[0]])
+                for i, t in enumerate(input)
+            ]
+            return SimpleNamespace(data=data)
+
+    summary, collection = ingest(config_path, SimilarClient())
+
+    assert (summary.duplicates_dropped, summary.near_duplicates_dropped) == (1, 1)
+    assert collection.get()["ids"] == ["headers:a.md:0"]
+
+
+def write_semantic_corpus(docs: Path) -> None:
+    sentences = " ".join(f"Sentence number {n} is about caching." for n in range(12))
+    (docs / "a.md").write_text(f"# A\n\n{sentences}\n\n# B\n\nOnly in A, and longer.")
+    (docs / "b.md").write_text("# C\n\nshared   paragraph.")
+
+
+def test_semantic_ingest_creates_its_collection_and_second_run_is_all_cache(
+    config_path: Path, corpus: Path
+) -> None:
+    write_semantic_corpus(corpus)
+    client = FakeEmbeddingClient()
+
+    first_summary, first = ingest(config_path, client, "semantic")
+    sent_after_first = len(client.sent)
+    second_summary, second = ingest(config_path, client, "semantic")
+
+    assert first.name == "chunks_semantic"
+    assert first_summary.cache_misses > 0
+    assert (second_summary.cache_hits > 0, second_summary.cache_misses) == (True, 0)
+    assert len(client.sent) == sent_after_first
+    assert sorted(second.get()["ids"]) == sorted(first.get()["ids"])
+    assert all(chunk_id.startswith("semantic:") for chunk_id in first.get()["ids"])
+    assert second_summary.min_chunk_length <= second_summary.average_chunk_length
+    assert "near-duplicates dropped:" in second_summary.format()

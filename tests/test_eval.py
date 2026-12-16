@@ -91,14 +91,14 @@ class FakeRetriever:
         return RetrievalResult(ranking(A), 0.9)
 
 
-def test_matrix_runs_12_settings_on_answerable_questions_only() -> None:
+def test_matrix_runs_18_settings_on_answerable_questions_only() -> None:
     retriever = FakeRetriever()
     questions = [q("q1", "lookup", A), q("q2", "unanswerable")]
     runs = run_matrix(retriever, questions)
 
-    assert len(runs) == 12
-    assert len({(r.strategy, r.mode, r.rerank) for r in runs}) == 12
-    assert len(retriever.calls) == 12  # one answerable question per setting
+    assert len(runs) == 18
+    assert len({(r.strategy, r.mode, r.rerank) for r in runs}) == 18
+    assert len(retriever.calls) == 18  # one answerable question per setting
     assert all(r.overall.hit == 1.0 for r in runs)
 
 

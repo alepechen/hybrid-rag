@@ -12,7 +12,13 @@ SIZE, OVERLAP = 300, 50
 
 
 def markdown_chunks(strategy: str, text: str = FIXTURE) -> list[Chunk]:
-    config = ChunkingConfig(strategy=strategy, chunk_size=SIZE, chunk_overlap=OVERLAP)
+    config = ChunkingConfig(
+        strategy=strategy,
+        chunk_size=SIZE,
+        chunk_overlap=OVERLAP,
+        semantic_breakpoint_percentile=95,
+        semantic_min_chars=200,
+    )
     return chunk_document(Document(source="guide.md", text=text, pages=None), config)
 
 
@@ -128,7 +134,13 @@ def test_fixed_strategy_ignores_headers() -> None:
 def test_pdf_is_chunked_page_by_page(strategy: str) -> None:
     pages = ["# not a header\n" + "alpha " * 100, "", "beta " * 10]
     document = Document(source="m.pdf", text="\n\n".join(pages), pages=pages)
-    config = ChunkingConfig(strategy=strategy, chunk_size=SIZE, chunk_overlap=OVERLAP)
+    config = ChunkingConfig(
+        strategy=strategy,
+        chunk_size=SIZE,
+        chunk_overlap=OVERLAP,
+        semantic_breakpoint_percentile=95,
+        semantic_min_chars=200,
+    )
 
     chunks = chunk_document(document, config)
 

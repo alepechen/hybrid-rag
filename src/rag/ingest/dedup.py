@@ -1,8 +1,10 @@
-"""Exact-duplicate removal by content hash."""
+"""Duplicate removal: exact (by content hash) and near (by embedding similarity)."""
 
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
+
+import numpy as np
 
 from rag.models import Chunk
 
@@ -42,4 +44,53 @@ def deduplicate(chunks: Iterable[Chunk]) -> DedupResult:
     for duplicate, first in examples:
         preview = " ".join(duplicate.text.split())[:PREVIEW_CHARS]
         logger.info("  %s duplicates %s: %r", duplicate.id, first.id, preview)
+    return result
+
+
+@dataclass
+class NearDedupResult:
+    """The chunks to keep with their vectors, and the ones that were dropped."""
+
+    kept: list[Chunk]
+    vectors: list[list[float]]
+    dropped: list[Chunk]
+
+
+def near_deduplicate(
+    chunks: list[Chunk], vectors: list[list[float]], threshold: float
+) -> NearDedupResult:
+    """Drop every chunk whose cosine similarity to an already kept chunk is above `threshold`.
+
+    Chunks are checked in order, so the first of a group of near-duplicates is the one
+    kept. A dropped chunk is not compared with later ones. Each drop logs both chunk IDs
+    and the similarity. At this corpus size, comparing against every kept chunk is fast
+    enough.
+    """
+    if len(chunks) != len(vectors):
+        raise ValueError(f"got {len(chunks)} chunks but {len(vectors)} vectors")
+    result = NearDedupResult(kept=[], vectors=[], dropped=[])
+    if not chunks:
+        return result
+
+    matrix = np.asarray(vectors, dtype=np.float64)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    unit = matrix / np.where(norms == 0, 1.0, norms)  # an all-zero vector matches nothing
+    kept_rows: list[int] = []
+    for row, chunk in enumerate(chunks):
+        if kept_rows:
+            similarities = unit[kept_rows] @ unit[row]
+            best = int(np.argmax(similarities))
+            if similarities[best] > threshold:
+                result.dropped.append(chunk)
+                logger.info(
+                    "Near-duplicate: dropped %s, similar to %s (%.3f)",
+                    chunk.id,
+                    chunks[kept_rows[best]].id,
+                    similarities[best],
+                )
+                continue
+        kept_rows.append(row)
+        result.kept.append(chunk)
+        result.vectors.append(vectors[row])
+    logger.info("Dropped %d near-duplicate chunk(s)", len(result.dropped))
     return result

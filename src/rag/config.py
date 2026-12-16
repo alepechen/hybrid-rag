@@ -8,7 +8,7 @@ from typing import Any, get_type_hints
 import yaml
 from dotenv import dotenv_values
 
-STRATEGIES = ("fixed", "headers")
+STRATEGIES = ("fixed", "headers", "semantic")
 MODES = ("hybrid", "dense", "sparse")
 # Gemini's OpenAI-compatible endpoint rejects "minimal"; "none" turns thinking off.
 REASONING_EFFORTS = ("none", "low", "medium", "high")
@@ -35,6 +35,13 @@ class ChunkingConfig:
     strategy: str
     chunk_size: int
     chunk_overlap: int
+    semantic_breakpoint_percentile: float
+    semantic_min_chars: int
+
+
+@dataclass(frozen=True)
+class DedupConfig:
+    near_dup_threshold: float
 
 
 @dataclass(frozen=True)
@@ -81,6 +88,7 @@ class TracingConfig:
 class Config:
     paths: PathsConfig
     chunking: ChunkingConfig
+    dedup: DedupConfig
     embedding: EmbeddingConfig
     retrieval: RetrievalConfig
     reranker: RerankerConfig
@@ -149,6 +157,12 @@ def _validate(config: Config) -> None:
         raise ConfigError("tracing.chunk_text_chars must be >= 0")
     if not 0 <= config.chunking.chunk_overlap < config.chunking.chunk_size:
         raise ConfigError("chunking.chunk_overlap must be >= 0 and smaller than chunk_size")
+    if not 0 < config.chunking.semantic_breakpoint_percentile <= 100:
+        raise ConfigError("chunking.semantic_breakpoint_percentile must be above 0 and at most 100")
+    if not 0 <= config.chunking.semantic_min_chars < config.chunking.chunk_size:
+        raise ConfigError("chunking.semantic_min_chars must be >= 0 and smaller than chunk_size")
+    if not 0 < config.dedup.near_dup_threshold <= 1:
+        raise ConfigError("dedup.near_dup_threshold must be above 0 and at most 1")
 
 
 def load_config(path: str | Path = "config.yaml") -> Config:

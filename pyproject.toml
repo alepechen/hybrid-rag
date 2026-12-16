@@ -14,6 +14,7 @@ dependencies = [
     "rank-bm25",
     "sentence-transformers>=6.3",
     "langchain-text-splitters",
+    "langchain-experimental==0.4.2",  # experimental: pinned exactly
     "pypdf",
     "pyyaml",
     "python-dotenv",

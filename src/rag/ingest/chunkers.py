@@ -1,13 +1,17 @@
-"""Fixed-size and header-based chunkers."""
+"""Fixed-size, header-based and semantic chunkers."""
 
 import hashlib
 import re
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 
 from rag.config import ChunkingConfig
 from rag.models import Chunk, Document
+
+if TYPE_CHECKING:
+    from langchain_core.embeddings import Embeddings
 
 # These define the header strategy rather than tune it, so they are not in config.yaml.
 HEADERS = [("#", "h1"), ("##", "h2"), ("###", "h3")]
@@ -89,10 +93,23 @@ def split_recursive(text: str, size: int, overlap: int) -> list[str]:
 
 
 def _pieces(
-    document: Document, config: ChunkingConfig
+    document: Document, config: ChunkingConfig, embeddings: "Embeddings | None"
 ) -> Iterator[tuple[str, str | None, int | None]]:
     """Yield `(text, section, page)` for every piece of a document, in reading order."""
     size, overlap = config.chunk_size, config.chunk_overlap
+    if config.strategy == "semantic":
+        if embeddings is None:
+            raise ValueError("the semantic strategy needs an embeddings object")
+        from rag.ingest.semantic import split_semantic  # slow to import, and rarely used
+
+        if document.pages is not None:
+            for page, page_text in enumerate(document.pages, start=1):
+                for text, _ in split_semantic(page_text, config, embeddings, sections=False):
+                    yield text, None, page
+        else:
+            for text, section in split_semantic(document.text, config, embeddings, sections=True):
+                yield text, section, None
+        return
     if config.strategy == "fixed":
         split = fixed_windows
     elif config.strategy == "headers":
@@ -114,13 +131,17 @@ def _pieces(
             yield text, None, None
 
 
-def chunk_document(document: Document, config: ChunkingConfig) -> list[Chunk]:
+def chunk_document(
+    document: Document, config: ChunkingConfig, embeddings: "Embeddings | None" = None
+) -> list[Chunk]:
     """Chunk one document with the configured strategy.
+
+    `embeddings` is only used by the `semantic` strategy, which needs it.
 
     Chunk IDs depend only on the strategy, source and position, so re-ingesting an
     unchanged document gives the same IDs. Blank pieces are dropped.
     """
-    pieces = (piece for piece in _pieces(document, config) if piece[0].strip())
+    pieces = (piece for piece in _pieces(document, config, embeddings) if piece[0].strip())
     return [
         Chunk(
             id=f"{config.strategy}:{document.source}:{index}",
