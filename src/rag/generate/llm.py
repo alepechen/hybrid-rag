@@ -5,9 +5,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import openai
-
-from rag.config import API_BASE_URL, Config, GenerationConfig
+from rag import tracing
+from rag.config import Config, GenerationConfig
 from rag.ingest.embed import RETRYABLE_ERRORS, retry_delay
 
 logger = logging.getLogger(__name__)
@@ -16,7 +15,7 @@ MAX_RETRIES = 1
 
 
 class LLMError(Exception):
-    """The API call succeeded, but the reply has no text."""
+    """The API call succeeded, but the reply has no text or was cut off."""
 
 
 class LLM:
@@ -39,11 +38,9 @@ class LLM:
 
     @classmethod
     def from_config(cls, config: Config) -> "LLM":
-        def make_client() -> openai.OpenAI:
+        def make_client() -> Any:
             # The library's own retries are off, so that there is exactly one retry.
-            return openai.OpenAI(
-                api_key=config.require_api_key(), base_url=API_BASE_URL, max_retries=0
-            )
+            return tracing.get_llm_client(max_retries=0, api_key=config.require_api_key())
 
         return cls(config.generation, client_factory=make_client)
 
@@ -65,6 +62,7 @@ class LLM:
                     ],
                     temperature=self.settings.temperature,
                     max_tokens=self.settings.max_tokens,
+                    reasoning_effort=self.settings.reasoning_effort,
                 )
                 break
             except RETRYABLE_ERRORS as error:
@@ -77,13 +75,18 @@ class LLM:
 
 
 def _reply_text(response: Any) -> str:
-    """The first choice's text. Warns if the token limit cut it off."""
+    """The first choice's text. An empty or cut-off reply is an error, never an answer."""
     if not response.choices:
         raise LLMError("the model returned no choices")
     choice = response.choices[0]
     text = (choice.message.content or "").strip()
-    if not text:
-        raise LLMError(f"the model returned no text (finish reason: {choice.finish_reason})")
     if choice.finish_reason == "length":
-        logger.warning("The reply was cut off at generation.max_tokens")
+        message = "the reply was cut off at generation.max_tokens"
+        if not text:
+            message = "the reply is empty: generation.max_tokens ran out before any text"
+        logger.warning("%s. Raise max_tokens or lower reasoning_effort", message)
+        raise LLMError(message)
+    if not text:
+        logger.warning("The model returned an empty reply")
+        raise LLMError(f"the model returned no text (finish reason: {choice.finish_reason})")
     return text

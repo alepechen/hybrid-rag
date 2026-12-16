@@ -7,7 +7,10 @@ import openai
 import pytest
 
 from rag.config import ConfigError, load_config
+from rag.generate.answer import answer
 from rag.generate.llm import LLM, LLMError
+from rag.models import Chunk, ScoredChunk
+from rag.retrieve.pipeline import RetrievalResult
 
 
 def reply(content: str | None = "An answer [1].", finish_reason: str = "stop") -> SimpleNamespace:
@@ -42,6 +45,10 @@ def auth_error() -> openai.AuthenticationError:
     )
 
 
+def scored_chunk() -> ScoredChunk:
+    return ScoredChunk(Chunk("id", "Body", "a.md", None, None, 0, "headers", "h"), 0.5, {})
+
+
 def make_llm(config_path: Path, client: FakeClient, delays: list[float] | None = None) -> LLM:
     sleep = (delays if delays is not None else []).append
     return LLM(load_config(config_path).generation, lambda: client, sleep=sleep)
@@ -63,6 +70,7 @@ def test_sends_both_messages_with_the_configured_settings(config_path: Path) -> 
             ],
             "temperature": settings.temperature,
             "max_tokens": settings.max_tokens,
+            "reasoning_effort": "none",
         }
     ]
 
@@ -101,15 +109,34 @@ def test_a_reply_without_text_is_an_error(config_path: Path, response: SimpleNam
         make_llm(config_path, FakeClient(response)).complete("s", "u")
 
 
-def test_a_cut_off_reply_is_returned_with_a_warning(
-    config_path: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (reply("", "stop"), "empty reply"),
+        (reply(None, "length"), "ran out"),
+        (reply("Half an", "length"), "cut off"),
+    ],
+)
+def test_an_empty_or_cut_off_reply_warns_and_is_not_returned(
+    config_path: Path, caplog: pytest.LogCaptureFixture, response: SimpleNamespace, expected: str
 ) -> None:
+    llm = make_llm(config_path, FakeClient(response))
+
+    with caplog.at_level(logging.WARNING, logger="rag"), pytest.raises(LLMError):
+        llm.complete("s", "u")
+
+    assert expected in caplog.text.replace("returned an empty reply", "empty reply")
+
+
+def test_a_cut_off_reply_never_becomes_an_answered_status(config_path: Path) -> None:
+    config = load_config(config_path)
+    retriever = SimpleNamespace(
+        retrieve=lambda *a, **k: RetrievalResult([scored_chunk()], confidence=0.9)
+    )
     llm = make_llm(config_path, FakeClient(reply("Half an", "length")))
 
-    with caplog.at_level(logging.WARNING, logger="rag"):
-        assert llm.complete("s", "u") == "Half an"
-
-    assert "cut off" in caplog.text
+    with pytest.raises(LLMError):
+        answer("q", config, retriever, llm)
 
 
 def test_missing_api_key_fails_only_when_called(config_path: Path) -> None:

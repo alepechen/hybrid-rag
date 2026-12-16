@@ -17,6 +17,7 @@ dependencies = [
     "pypdf",
     "pyyaml",
     "python-dotenv",
+    "langfuse>=5",
 ]
 
 [project.optional-dependencies]

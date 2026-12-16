@@ -4,10 +4,12 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 import yaml
 
+from rag import tracing
 from rag.config import MODES, STRATEGIES, Config, ConfigError, apply_overrides, load_config
 from rag.models import Answer, ScoredChunk
 
@@ -156,11 +158,13 @@ def _ask(config: Config, question: str, retrieve_only: bool, debug: bool) -> int
         with Retriever(config) as retriever:
             if retrieve_only:
                 _print_retrieval(config, retriever, question, debug)
+                _print_trace_url(debug)
             else:
                 result = answer(question, config, retriever, LLM.from_config(config))
                 if debug and result.sources:
                     print(format_debug_table(result.sources), end="\n\n")
                 print(format_answer(result))
+                _print_trace_url(debug)
     # `OSError` and `RuntimeError` cover a reranker that can't be downloaded or run.
     except (
         ConfigError,
@@ -173,6 +177,12 @@ def _ask(config: Config, question: str, retrieve_only: bool, debug: bool) -> int
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _print_trace_url(debug: bool) -> None:
+    """With `--debug` and tracing on, print where to find this run's trace."""
+    if debug and (url := tracing.trace_url()):
+        print(f"\ntrace: {url}")
 
 
 def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
@@ -197,6 +207,9 @@ def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
     if not questions:
         print(f"error: {path} has no questions", file=sys.stderr)
         return 1
+    started = datetime.now()
+    # The run ID names the result files and groups the run's traces as one Langfuse session.
+    tracing.set_run("eval", session_id=started.strftime("%Y%m%d-%H%M%S"))
 
     def progress(message: str) -> None:
         print(f"  {message}", file=sys.stderr)
@@ -225,7 +238,7 @@ def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
     ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    saved, markdown = write_results(eval_dir / "results", runs, rows, config)
+    saved, markdown = write_results(eval_dir / "results", runs, rows, config, now=started)
     print(markdown)
     print(f"Saved {saved} and its .json", file=sys.stderr)
     return 0
@@ -254,17 +267,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             # Without the flag, the value in the config file stands.
             use_reranker=False if getattr(args, "no_rerank", False) else None,
         )
+        tracing.configure(config)
     except ConfigError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
     _setup_logging()
-    if args.command == "ingest":
-        return _ingest(config, reset=args.reset)
-    if args.command == "ask":
-        return _ask(config, args.question, retrieve_only=args.retrieve_only, debug=args.debug)
-    if args.command == "eval":
-        return _eval(config, validate_only=args.validate, retrieval_only=args.retrieval_only)
+    try:
+        if args.command == "ingest":
+            return _ingest(config, reset=args.reset)
+        if args.command == "ask":
+            return _ask(config, args.question, retrieve_only=args.retrieve_only, debug=args.debug)
+        if args.command == "eval":
+            return _eval(config, validate_only=args.validate, retrieval_only=args.retrieval_only)
+    finally:
+        tracing.flush()
 
     print(yaml.safe_dump(config.to_dict(), sort_keys=False))
     print("not implemented yet")

@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 
+from rag import tracing
 from rag.config import Config
 from rag.generate.llm import LLM
 from rag.generate.prompt import SYSTEM_PROMPT, build_user_message
@@ -13,6 +14,7 @@ REFUSAL = "I don't know based on the provided documents."
 REFUSAL_PREFIX = "I don't know"
 
 
+@tracing.observe("answer")
 def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Answer:
     """Retrieve chunks for `question` and answer it, unless retrieval is too weak.
 
@@ -21,25 +23,58 @@ def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Ans
     Otherwise `sources` holds every chunk sent to the LLM, so `[n]` in the text is
     `sources[n - 1]`. `citations` and `warnings` are left empty for now.
     """
-    result = retriever.retrieve(question, config.retrieval.mode, config.chunking.strategy)
-    if not result.chunks or result.confidence < config.reranker.min_confidence:
-        return Answer(
-            text=REFUSAL,
-            citations=[],
-            sources=_closest_places(result.chunks, config.reranker.fallback_sources),
-            confidence=result.confidence,
-            status="insufficient_context",
-            warnings=[],
+    with tracing.trace_metadata():
+        tracing.record(
+            input={
+                "question": question,
+                "mode": config.retrieval.mode,
+                "strategy": config.chunking.strategy,
+                "final_k": config.retrieval.final_k,
+            }
         )
-    reply = llm.complete(SYSTEM_PROMPT, build_user_message(question, result.chunks))
-    return Answer(
-        text=reply,
-        citations=[],
-        sources=result.chunks,
-        confidence=result.confidence,
-        status="insufficient_context" if reply.startswith(REFUSAL_PREFIX) else "answered",
-        warnings=[],
+        result = retriever.retrieve(question, config.retrieval.mode, config.chunking.strategy)
+        if not confidence_gate(result.confidence, len(result.chunks), config):
+            final = Answer(
+                text=REFUSAL,
+                citations=[],
+                sources=_closest_places(result.chunks, config.reranker.fallback_sources),
+                confidence=result.confidence,
+                status="insufficient_context",
+                warnings=[],
+            )
+        else:
+            reply = llm.complete(SYSTEM_PROMPT, build_user_message(question, result.chunks))
+            final = Answer(
+                text=reply,
+                citations=[],
+                sources=result.chunks,
+                confidence=result.confidence,
+                status="insufficient_context" if reply.startswith(REFUSAL_PREFIX) else "answered",
+                warnings=[],
+            )
+        tracing.record(
+            output={
+                "text": final.text,
+                "status": final.status,
+                "confidence": final.confidence,
+                "sources": tracing.chunk_summaries(final.sources),
+            }
+        )
+        return final
+
+
+@tracing.observe("confidence_gate")
+def confidence_gate(confidence: float, chunk_count: int, config: Config) -> bool:
+    """True if retrieval is strong enough to call the LLM; False means refuse.
+
+    Refuses with no chunks at all, or a confidence below `reranker.min_confidence`.
+    """
+    passed = chunk_count > 0 and confidence >= config.reranker.min_confidence
+    tracing.record(
+        input={"confidence": confidence, "min_confidence": config.reranker.min_confidence},
+        output={"confidence": confidence, "decision": "answer" if passed else "refuse"},
     )
+    return passed
 
 
 def _closest_places(chunks: Sequence[ScoredChunk], limit: int) -> list[ScoredChunk]:

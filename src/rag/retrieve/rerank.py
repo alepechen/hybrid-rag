@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING
 
+from rag import tracing
 from rag.models import ScoredChunk
 
 if TYPE_CHECKING:
@@ -40,6 +41,7 @@ def load_model(model_name: str) -> "CrossEncoder":
     return model
 
 
+@tracing.observe("rerank")
 def rerank(
     question: str,
     candidates: Sequence[ScoredChunk],
@@ -54,7 +56,16 @@ def rerank(
     incoming order.
     """
     pool = list(candidates[:max_candidates])
+    tracing.record(
+        input={
+            "question": question,
+            "model": model_name,
+            "candidates": len(pool),
+            "final_k": final_k,
+        }
+    )
     if not pool:
+        tracing.record(output={"chunks": [], "confidence": 0.0})
         return RerankResult(chunks=[], confidence=0.0)
 
     from torch import nn
@@ -76,4 +87,5 @@ def rerank(
         for old, score in ordered[:final_k]
     ]
     confidence = chunks[0].score if chunks else 0.0
+    tracing.record(output={"chunks": tracing.chunk_summaries(chunks), "confidence": confidence})
     return RerankResult(chunks=chunks, confidence=confidence)

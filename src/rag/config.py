@@ -10,7 +10,11 @@ from dotenv import dotenv_values
 
 STRATEGIES = ("fixed", "headers")
 MODES = ("hybrid", "dense", "sparse")
+# Gemini's OpenAI-compatible endpoint rejects "minimal"; "none" turns thinking off.
+REASONING_EFFORTS = ("none", "low", "medium", "high")
 API_KEY_VAR = "GEMINI_KEY"
+LANGFUSE_VARS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
+TRACING_MODES = ("auto", True, False)
 # Gemini is the only provider. Its OpenAI-compatible endpoint lets us use the `openai` package.
 API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
@@ -64,6 +68,13 @@ class GenerationConfig:
     model: str
     temperature: float
     max_tokens: int
+    reasoning_effort: str
+
+
+@dataclass(frozen=True)
+class TracingConfig:
+    enabled: str | bool  # "auto" (on when both Langfuse keys are set), true or false
+    chunk_text_chars: int
 
 
 @dataclass(frozen=True)
@@ -74,8 +85,11 @@ class Config:
     retrieval: RetrievalConfig
     reranker: RerankerConfig
     generation: GenerationConfig
-    # Kept out of repr and `to_dict` so the secret is never printed.
+    tracing: TracingConfig
+    # Kept out of repr and `to_dict` so the secrets are never printed.
     api_key: str | None = field(default=None, repr=False)
+    # The `LANGFUSE_*` variables that are set, from the environment or `.env`.
+    langfuse_env: dict[str, str] = field(default_factory=dict, repr=False)
 
     def require_api_key(self) -> str:
         """Return the API key. Call this only where the API is actually used."""
@@ -88,7 +102,7 @@ class Config:
     def to_dict(self) -> dict[str, Any]:
         """The resolved settings as plain types, without secrets."""
         data = asdict(self)
-        del data["api_key"]
+        del data["api_key"], data["langfuse_env"]
         data["paths"] = {name: str(path) for name, path in data["paths"].items()}
         return data
 
@@ -106,6 +120,12 @@ def _build_section(cls: type, name: str, raw: Any) -> Any:
     values: dict[str, Any] = {}
     for key, kind in get_type_hints(cls).items():
         value = raw[key]
+        if kind == str | bool:
+            # YAML reads `true` and `false` as booleans, and `auto` as a string.
+            if value not in TRACING_MODES or isinstance(value, int) and not isinstance(value, bool):
+                raise ConfigError(f"config value '{name}.{key}' must be one of auto, true, false")
+            values[key] = value
+            continue
         if kind is Path:
             valid = isinstance(value, str)
         elif kind is float:
@@ -123,6 +143,10 @@ def _validate(config: Config) -> None:
         raise ConfigError(f"chunking.strategy must be one of {STRATEGIES}")
     if config.retrieval.mode not in MODES:
         raise ConfigError(f"retrieval.mode must be one of {MODES}")
+    if config.generation.reasoning_effort not in REASONING_EFFORTS:
+        raise ConfigError(f"generation.reasoning_effort must be one of {REASONING_EFFORTS}")
+    if config.tracing.chunk_text_chars < 0:
+        raise ConfigError("tracing.chunk_text_chars must be >= 0")
     if not 0 <= config.chunking.chunk_overlap < config.chunking.chunk_size:
         raise ConfigError("chunking.chunk_overlap must be >= 0 and smaller than chunk_size")
 
@@ -145,7 +169,7 @@ def load_config(path: str | Path = "config.yaml") -> Config:
         raise ConfigError(f"config file must contain a mapping: {path}")
 
     section_types = get_type_hints(Config)
-    del section_types["api_key"]
+    del section_types["api_key"], section_types["langfuse_env"]
     if unknown := raw.keys() - section_types.keys():
         raise ConfigError(f"config file has unknown sections: {sorted(unknown, key=str)}")
     sections = {
@@ -157,8 +181,12 @@ def load_config(path: str | Path = "config.yaml") -> Config:
         **{f.name: path.parent / getattr(paths, f.name) for f in fields(PathsConfig)}
     )
 
-    api_key = os.environ.get(API_KEY_VAR) or dotenv_values(path.parent / ".env").get(API_KEY_VAR)
-    config = Config(**sections, api_key=api_key or None)
+    dotenv = dotenv_values(path.parent / ".env")
+    api_key = os.environ.get(API_KEY_VAR) or dotenv.get(API_KEY_VAR)
+    langfuse_env = {
+        name: v for name in LANGFUSE_VARS if (v := os.environ.get(name) or dotenv.get(name))
+    }
+    config = Config(**sections, api_key=api_key or None, langfuse_env=langfuse_env)
     _validate(config)
     return config
 

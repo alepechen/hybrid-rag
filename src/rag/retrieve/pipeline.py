@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from chromadb.api.models.Collection import Collection
 
+from rag import tracing
 from rag.config import MODES, STRATEGIES, Config
 from rag.ingest.embed import Embedder
 from rag.ingest.index import open_client, open_collection
@@ -51,6 +52,7 @@ class Retriever:
     def close(self) -> None:
         self._embedder.close()
 
+    @tracing.observe("retrieve")
     def retrieve(
         self, question: str, mode: str, strategy: str, rerank: bool | None = None
     ) -> RetrievalResult:
@@ -72,26 +74,43 @@ class Retriever:
         if rerank is None:
             rerank = settings.use_reranker
 
-        candidates = self._candidates(question, mode, strategy)
-        if rerank:
-            result = rerank_chunks(
-                question,
-                candidates,
-                self.config.reranker.model,
-                max_candidates=settings.rerank_candidates,
-                final_k=settings.final_k,
+        with tracing.trace_metadata():
+            tracing.record(
+                input={
+                    "question": question,
+                    "mode": mode,
+                    "strategy": strategy,
+                    "final_k": settings.final_k,
+                    "rerank": rerank,
+                }
             )
-            return RetrievalResult(result.chunks, result.confidence)
-
-        top = candidates[: settings.final_k]
-        scored = rerank_chunks(
-            question,
-            top,
-            self.config.reranker.model,
-            max_candidates=len(top),
-            final_k=len(top),
-        )
-        return RetrievalResult(top, scored.confidence)
+            candidates = self._candidates(question, mode, strategy)
+            if rerank:
+                result = rerank_chunks(
+                    question,
+                    candidates,
+                    self.config.reranker.model,
+                    max_candidates=settings.rerank_candidates,
+                    final_k=settings.final_k,
+                )
+                final = RetrievalResult(result.chunks, result.confidence)
+            else:
+                top = candidates[: settings.final_k]
+                scored = rerank_chunks(
+                    question,
+                    top,
+                    self.config.reranker.model,
+                    max_candidates=len(top),
+                    final_k=len(top),
+                )
+                final = RetrievalResult(top, scored.confidence)
+            tracing.record(
+                output={
+                    "chunks": tracing.chunk_summaries(final.chunks),
+                    "confidence": final.confidence,
+                }
+            )
+            return final
 
     def _candidates(self, question: str, mode: str, strategy: str) -> list[ScoredChunk]:
         """The ordered list that goes to the reranker."""
@@ -125,6 +144,7 @@ class Retriever:
         return self._sparse[strategy]
 
 
+@tracing.observe("fusion")
 def _fuse(
     dense: Sequence[ScoredChunk],
     sparse: Sequence[ScoredChunk],
@@ -132,6 +152,7 @@ def _fuse(
     k: int,
 ) -> list[ScoredChunk]:
     """Fuse the two lists, keeping each chunk's rank from both and adding its RRF score."""
+    tracing.record(input={"weights": weights, "rrf_k": k})
     chunks = {}
     ranks: dict[str, dict[str, float]] = {}
     for result in [*dense, *sparse]:
@@ -146,7 +167,9 @@ def _fuse(
         weights,
         k,
     )
-    return [
+    results = [
         ScoredChunk(chunk=chunks[chunk_id], score=score, ranks={**ranks[chunk_id], "rrf": score})
         for chunk_id, score in fused
     ]
+    tracing.record(output=tracing.chunk_summaries(results))
+    return results

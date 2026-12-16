@@ -2,11 +2,13 @@
 
 from chromadb.api.models.Collection import Collection
 
+from rag import tracing
 from rag.ingest.embed import Embedder
 from rag.ingest.index import to_chunk
 from rag.models import ScoredChunk
 
 
+@tracing.observe("dense")
 def dense_search(
     question: str, collection: Collection, embedder: Embedder, k: int
 ) -> list[ScoredChunk]:
@@ -16,6 +18,7 @@ def dense_search(
     cosine distance. It ranges from -1 to 1 and is not a confidence value. The question
     must be embedded with the same model as the collection, so pass the config's embedder.
     """
+    tracing.record(input={"question": question, "k": k})
     [vector] = embedder.embed([question]).vectors
     result = collection.query(
         query_embeddings=[vector],
@@ -30,7 +33,7 @@ def dense_search(
         result["distances"][0],
         strict=True,
     )
-    return [
+    results = [
         ScoredChunk(
             chunk=to_chunk(chunk_id, document, metadata),
             score=1.0 - distance,
@@ -38,3 +41,5 @@ def dense_search(
         )
         for rank, (chunk_id, document, metadata, distance) in enumerate(records, start=1)
     ]
+    tracing.record(output=tracing.chunk_summaries(results))
+    return results

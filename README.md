@@ -12,6 +12,7 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 | 3. Generation               | Confidence gate, grounded prompt, LLM call, `rag ask` output  | Implemented; final manual check pending |
 | 4. Evaluation               | 15-question retrieval and end-to-end eval                     | Retrieval eval done; end-to-end not run |
 | 5. README and stretch goals | Final write-up with results                                   | Not started                             |
+| 6. Tracing                  | Optional Langfuse traces: spans, tokens, grouping, trace link | Implemented; manual check pending       |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
 
@@ -100,7 +101,7 @@ The reranker runs on the CPU in float64. On the arm64 Mac used for development (
 
 1. **Gate:** if confidence is below `reranker.min_confidence`, or nothing is retrieved, the LLM isn't called. The reply is `I don't know based on the provided documents.` with up to 3 places to check.
 2. **Prompt:** the retrieved chunks are numbered from `[1]`, each labelled with its file and section or page. The system prompt tells the model to use only these blocks, cite them, copy identifiers exactly and answer in at most 6 sentences.
-3. **LLM call:** one request to `gemini-3.8-flash` at temperature 0. Connection, rate-limit and server errors are retried once. Other API errors aren't retried.
+3. **LLM call:** one request to `gemini-3.8-flash` at temperature 0 with `reasoning_effort: none`. Connection, rate-limit and server errors are retried once. Other API errors aren't retried.
 4. **Status:** a reply starting with `I don't know` is marked `insufficient_context`; any other reply is `answered`.
 5. **Output:** the answer, the sources and the confidence. When the LLM is called, every chunk sent to it is listed, whether or not the answer cites it.
 
@@ -125,6 +126,41 @@ confidence: 1.00
 - **Retrieval matrix:** 2 strategies × 3 modes × reranker on/off, scored with hit@5 and MRR@5 on the 13 answerable questions. A `multi_section` question is a hit only if all its evidence is in the top 5, and its reciprocal rank uses the rank by which all of it has been seen.
 - **End-to-end pass:** all 15 questions go through `answer()` with the default config. It counts correct refusals, false refusals and answers with no `[n]` citation. It also suggests a `min_confidence` from the confidence of the answerable and unanswerable questions. You update `config.yaml` by hand.
 - **Output:** each run writes `eval/results/<timestamp>.md` and `.json` (git-ignored) and prints the Markdown.
+
+### Tracing (Task 6)
+
+Tracing is optional. Without Langfuse keys, nothing is sent, nothing connects to Langfuse and `rag ask` prints the same output as before.
+
+**Turn it on:**
+
+1. Create a free project on [Langfuse Cloud](https://cloud.langfuse.com) (the Hobby plan is enough) and copy its API keys.
+2. Set them in `.env`: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL`. Use the base URL of your Langfuse region, for example `https://cloud.langfuse.com`.
+3. Run `rag ask "..." --debug`. The last line is the link to the trace.
+
+`tracing.enabled` in `config.yaml` is `auto` by default, which means on when both keys are set. `false` turns it off even with keys, and `true` fails with an error if a key is missing. `tracing.chunk_text_chars` sets how much of each chunk's text is sent. `0` sends only IDs, sources, ranks and scores.
+
+**What a trace holds:**
+
+- One trace per `rag ask` and per eval question. The root span is `answer` (or `retrieve` with `--retrieve-only`). Under it are `dense`, `sparse`, `fusion`, `rerank` and `confidence_gate`, each timed, with the question, chunk IDs, sources, ranks and scores.
+- The LLM call, with the model, prompt, reply, input and output tokens, latency and `finish_reason`.
+- Metadata: the config hash and the git commit. Tags are `cli` or `eval`. An eval run uses its start time (also the name of its result files) as the Langfuse session ID, and each trace carries its question ID.
+- Traces are flushed before the command exits, including after an error.
+
+[Screenshot of one trace: add after the first run with keys.]
+
+**Cost.** Token counts and latency show up with no extra setup. Cost shows up only if Langfuse has a price for the model. If a trace shows tokens but no cost, add a model definition in Langfuse under Project settings > Models > Add model definition:
+
+| Field         | Value                                                                       |
+| ------------- | --------------------------------------------------------------------------- |
+| Model name    | `gemini-3.8-flash` (the value of `generation.model`)                        |
+| Match pattern | `(?i)^gemini-3\.8-flash$` (it must match that exact string)                 |
+| Input price   | `0.00` USD per 1M tokens (placeholder: the free tier is not billed)         |
+| Output price  | `0.00` USD per 1M tokens (placeholder; thinking tokens are priced as output) |
+| Tokenizer     | None. The API reports its own token counts                                  |
+
+Replace the placeholders with the prices on Google's pricing page if you move to a paid tier. A new definition applies only to traces created after it. If you change `generation.model`, update the match pattern too.
+
+**Task 5 token check:** not run yet. The earlier note (about 440 hidden thinking tokens on a 36-token answer, with `reasoning_effort: none` as the fix) came from one manual call. The trace of each of the 3 manual questions shows its output tokens, and any reasoning tokens Gemini reports, so run them with tracing on and record the numbers here.
 
 ## Design decisions
 
@@ -173,8 +209,9 @@ What the numbers show:
 - **Duplicates:** only chunks with the same text after lowercasing and collapsing whitespace are caught.
 - **Citations:** the prompt asks for them, but the code doesn't check them yet. `Answer.citations` and `Answer.warnings` are always empty.
 - **Refusal detection:** the status depends on the reply starting with exactly `I don't know`.
-- **Token limit:** replies may be cut off or come back empty at `max_tokens: 600`. In one small test, Gemini reported about 400 tokens beyond the prompt and answer, probably hidden "thinking" tokens. Whether they count toward the limit hasn't been tested.
+- **Token limit:** by default Gemini spent about 440 hidden "thinking" tokens on a 36-token answer, which could use up `max_tokens: 600`. `generation.reasoning_effort: none` turns thinking off (`minimal` is rejected by the endpoint). An empty reply, or one cut off at the limit, is now an error with a warning and is never shown as an answer.
 - **Small evaluation set:** 15 questions, 13 of them scored for retrieval, written by one person from the same documents they test. The `unanswerable` questions are only 2, and one (GraphQL) scored a retrieval confidence of 0.56 in a quick check, above the 0.30 gate.
+- **Tracing sends data out:** with keys set, questions, answers and the first `tracing.chunk_text_chars` characters of each chunk go to Langfuse Cloud. Set it to `0` to keep chunk text out.
 - **One provider:** only Gemini is supported. Development used a free-tier key, whose rate limits can slow ingestion.
 
 ## Next steps

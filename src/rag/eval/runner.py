@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from rag import tracing
 from rag.config import MODES, STRATEGIES, Config
 from rag.eval.metrics import K, QuestionScore, Summary, score_question, summarize, summarize_by_type
 from rag.eval.questions import Question
@@ -46,10 +47,11 @@ def run_matrix(
     runs = []
     for strategy, mode, rerank in itertools.product(STRATEGIES, MODES, (True, False)):
         progress(f"{strategy} / {mode} / rerank {'on' if rerank else 'off'}")
-        scores = [
-            score_question(q, retriever.retrieve(q.question, mode, strategy, rerank).chunks)
-            for q in answerable
-        ]
+        scores = []
+        for q in answerable:
+            with tracing.question_context(q.id):
+                chunks = retriever.retrieve(q.question, mode, strategy, rerank).chunks
+            scores.append(score_question(q, chunks))
         runs.append(RunResult(strategy, mode, rerank, scores))
     return runs
 
@@ -81,7 +83,8 @@ def run_end_to_end(
     for q in questions:
         progress(q.id)
         try:
-            result = answer_fn(q.question)
+            with tracing.question_context(q.id):
+                result = answer_fn(q.question)
         except LLMError as error:
             rows.append(EndToEndRow(q.id, q.type, bool(q.evidence), None, 0.0, False, str(error)))
             continue
