@@ -53,7 +53,9 @@ def test_low_confidence_refuses_without_calling_the_llm(config: Config) -> None:
     result = answer(QUESTION, config, retriever, llm)
 
     assert llm.calls == []
-    assert result == Answer(REFUSAL, [], chunks[:3], 0.49, "insufficient_context", [])
+    assert result == Answer(
+        REFUSAL, [], chunks[:3], 0.49, "insufficient_context", [], {"retrieval": 0.49}
+    )
     assert retriever.calls == [(QUESTION, "hybrid", "headers")]
 
 
@@ -67,7 +69,22 @@ def test_confidence_at_or_above_the_threshold_calls_the_llm(
     result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, confidence)), llm)
 
     assert llm.calls == [(SYSTEM_PROMPT, build_user_message(QUESTION, chunks))]
-    assert result == Answer("It is 3 [1].", [], chunks, confidence, "answered", [])
+    # Retrieval counts 0.5, the one cited sentence 0.3, and "max_retries" is never mentioned.
+    expected = 0.5 * confidence + 0.3
+    assert result == Answer(
+        "It is 3 [1].",
+        [1],
+        chunks,
+        pytest.approx(expected),
+        "answered",
+        [],
+        {
+            "retrieval": confidence,
+            "citation_coverage": 1.0,
+            "completeness": 0.0,
+            "composite": pytest.approx(expected),
+        },
+    )
 
 
 @pytest.mark.parametrize(
@@ -110,3 +127,40 @@ def test_refusal_lists_each_place_once_in_retrieval_order(config: Config) -> Non
     result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.1)), FakeLLM())
 
     assert [id(s) for s in result.sources] == [id(chunks[i]) for i in (0, 2, 3)]
+
+
+def test_answer_cites_only_valid_blocks_and_fills_citations_and_warnings(config: Config) -> None:
+    chunks = [scored("a.md"), scored("b.md"), scored("c.md")]
+    reply = "It is 3 [2][9]. It is 4 [7]. It is 5."
+
+    result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeLLM(reply))
+
+    assert result.text == "It is 3 [2]. It is 4. It is 5."
+    assert result.citations == [2]
+    assert result.warnings == [
+        "removed citation(s) [7], [9]: no such source",
+        "2 sentence(s) state something without a citation",
+    ]
+    assert result.confidence_breakdown["retrieval"] == 0.8
+    assert result.confidence_breakdown["citation_coverage"] == pytest.approx(1 / 3)
+    assert result.sources == chunks  # `[n]` still means `sources[n - 1]`
+
+
+def test_answer_without_citations_scores_zero_citation_coverage(config: Config) -> None:
+    result = answer(
+        QUESTION, config, FakeRetriever(RetrievalResult([scored("a.md")], 0.8)), FakeLLM("It is 3.")
+    )
+
+    assert (result.status, result.citations) == ("answered", [])
+    assert result.warnings == ["the answer has no citations"]
+    assert result.confidence_breakdown["citation_coverage"] == 0.0
+    assert result.confidence == pytest.approx(0.5 * 0.8)
+
+
+def test_llm_refusal_is_not_checked_for_citations(config: Config) -> None:
+    result = answer(
+        QUESTION, config, FakeRetriever(RetrievalResult([scored("a.md")], 0.8)), FakeLLM(REFUSAL)
+    )
+
+    assert (result.status, result.warnings, result.confidence) == ("insufficient_context", [], 0.8)
+    assert result.confidence_breakdown == {"retrieval": 0.8}

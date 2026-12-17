@@ -129,7 +129,9 @@ def test_end_to_end_counts() -> None:
     replies = {
         "question q1": Answer("It is 30 [1].", [], [], 0.9, "answered", []),
         "question q2": Answer("It is 30.", [], [], 0.2, "insufficient_context", []),
-        "question q3": Answer("It is 30.", [], [], 0.5, "answered", []),
+        "question q3": Answer(
+            "It is 30.", [], [], 0.5, "answered", ["the answer has no citations"]
+        ),
     }
     rows = run_end_to_end(config, questions, lambda question: replies[question])
     summary = end_to_end_summary(rows)
@@ -138,6 +140,20 @@ def test_end_to_end_counts() -> None:
     assert summary["false_refusals"] == 1
     assert summary["answered_without_citation"] == 0  # only answerable questions are counted
     assert [r.cited for r in rows] == [True, False, False]
+    assert [r.warnings for r in rows] == [[], [], ["the answer has no citations"]]
+    assert summary["citation_warnings"] == 1
+    assert [r.composite for r in rows] == [None, None, None]
+
+
+def test_end_to_end_row_uses_retrieval_confidence_for_the_threshold() -> None:
+    breakdown = {"retrieval": 0.8, "citation_coverage": 0.0, "completeness": 0.0, "composite": 0.4}
+    reply = Answer("It is 30.", [], [], 0.4, "answered", [], breakdown)
+
+    rows = run_end_to_end(
+        load_config(Path("config.yaml")), [q("q1", "lookup", A)], lambda question: reply
+    )
+
+    assert (rows[0].confidence, rows[0].composite) == (0.8, 0.4)
 
 
 def test_failed_llm_call_is_recorded_not_raised() -> None:
@@ -153,10 +169,12 @@ def test_failed_llm_call_is_recorded_not_raised() -> None:
 def test_write_results(tmp_path: Path) -> None:
     config = load_config(Path("config.yaml"))
     runs = run_matrix(FakeRetriever(), [q("q1", "lookup", A)])
-    rows = [EndToEndRow("q1", "lookup", True, "answered", 0.9, True)]
+    rows = [EndToEndRow("q1", "lookup", True, "answered", 0.9, True, warnings=["2 sentence(s) x"])]
 
     path, markdown = write_results(tmp_path, runs, rows, config, datetime(2026, 1, 2, 3, 4, 5))
 
+    assert "| q1 | lookup | answered | 0.90 | - | yes | 2 sentence(s) x |" in markdown
+    assert "answers with citation warnings: 1" in markdown
     assert path.name == "20260102-030405.md" and (tmp_path / "20260102-030405.json").exists()
     assert markdown.count("| fixed |") + markdown.count("| headers |") >= 12
     assert "## End to end" in markdown and "one question is worth about" in markdown

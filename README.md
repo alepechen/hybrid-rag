@@ -14,6 +14,8 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 | 5. README and stretch goals | Final write-up with results                                   | Not started                             |
 | 6. Tracing                  | Optional Langfuse traces: spans, tokens, grouping, trace link | Implemented; manual check pending       |
 | 7. Chunking and dedup       | Semantic chunker, near-duplicate removal (no processed copies) | Implemented; not yet run on the corpus  |
+| 8. Citation check           | Deterministic `[n]` check, cited sources, eval warnings       | Implemented; manual check pending       |
+| Confidence scorer           | Composite of retrieval, citation coverage and completeness    | Implemented; weights untuned            |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
 
@@ -60,7 +62,7 @@ flowchart LR
     F --> R[Cross-encoder<br/>reranker]
     R --> G{Confidence<br/>at least 0.30?}
     G -- no --> N[I don't know +<br/>places to check]
-    G -- yes --> L[LLM] --> A[Cited answer<br/>and sources]
+    G -- yes --> L[LLM] --> C[Citation check<br/>and confidence score<br/>no LLM] --> A[Cited answer,<br/>cited sources,<br/>warnings]
 ```
 
 This is the default `hybrid` path. `dense` and `sparse` modes use one search and skip fusion.
@@ -96,6 +98,27 @@ The project is an installable package with a `rag` command. Settings load into f
 - **Near-duplicates:** after the exact-hash check, a chunk is dropped if its embedding has a cosine similarity above `dedup.near_dup_threshold` (0.95) with a chunk already kept. The first one stays, and each drop logs both chunk IDs and the similarity. This applies to every strategy. `rag ingest` prints the number dropped and the minimum, average and maximum chunk length.
 - **Eval:** `rag eval` now has 18 retrieval rows (3 strategies × 3 modes × reranker on/off), so run `make ingest` first.
 - **Not done:** the plan's processed copies (`data/processed/`) were left out. Re-chunking still re-parses the raw files.
+
+### Citation check (Task 8)
+
+After the LLM replies, `generate/citations.py` checks the answer without another LLM call. It reads `[n]`, `[n][m]` and `[n, m]`, and ignores anything inside fenced or inline code.
+
+- **Out-of-range numbers** (not in `1..n` for the `n` blocks sent) are removed from the text, with a warning. `[1, 9]` becomes `[1]`.
+- **No valid citation:** a warning, and `confidence` is halved.
+- **Uncited sentences:** otherwise, one warning with the number of sentences that cite nothing.
+- **Output:** `Answer.citations` lists the cited blocks and `Answer.warnings` the problems. `rag ask` prints warnings, then `Sources:` with only the cited blocks and `Also retrieved:` with the rest, all keeping their original `[n]`. A refusal lists its places to check under `Sources:`.
+- **Eval:** the end-to-end pass records the warnings of each question, counts the answers that have any, and shows them in the results table.
+
+### Confidence scorer (brief phase 3.3)
+
+Every real answer gets three scores between 0 and 1, and `Answer.confidence` is their weighted average. None of them calls an LLM.
+
+- **Retrieval:** the reranker's top score after the sigmoid, as before.
+- **Citation coverage:** the share of sentences that carry a valid `[n]`, after out-of-range citations are removed.
+- **Completeness:** the question is split into parts at `?`, `;`, commas and "and"/"also". A part is covered if the answer mentions at least `confidence.min_term_overlap` (0.5) of its key terms. Identifiers such as `max_retries` count whole, and stopwords and citation numbers don't count. Completeness is the share of parts covered.
+- **Composite:** weights are `confidence.weight_*` in `config.yaml` (0.5, 0.3, 0.2) and are relative, so they need not sum to 1.
+
+`rag ask` prints `confidence: 0.75 (retrieval 0.90, citations 1.00, completeness 0.00)`, and `Answer.confidence_breakdown` holds the same numbers. A refusal keeps only the retrieval score. The composite replaces Task 8's "halve the confidence when nothing is cited", since zero citation coverage already lowers it. The gate and the eval's `min_confidence` suggestion still use the retrieval score, because the other two scores don't exist before the LLM call; the eval table adds a `composite` column.
 
 ### Retrieval (Task 2)
 
@@ -180,11 +203,11 @@ Replace the placeholders with the prices on Google's pricing page if you move to
 - **Header path in the indexed text:** both searches index `source | section` along with the chunk text, so headings add keywords and meaning. The LLM receives the raw text, with the file and section in the block's label.
 - **BM25 rebuilt from Chroma:** Chroma is the only stored index, so dense and sparse search can't drift apart.
 - **Sigmoid confidence and an early gate:** the sigmoid gives one 0–1 scale for the threshold. It is not a calibrated probability. Checking it before the LLM call avoids paying for a request when retrieval is weak. The 0.30 threshold is untuned.
-- **Minimal generation:** one prompt, one LLM call and one gate keep this version easy to test. Citation checks come next.
+- **Minimal generation:** one prompt, one LLM call and one gate keep this version easy to test. The citation check (Task 8) runs after the LLM call.
 
 ## Testing
 
-Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 274 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
+Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 327 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
 
 ## Results
 
@@ -217,7 +240,8 @@ What the numbers show:
 - **PDF structure:** PDFs have no reliable headers, so the `headers` strategy splits them recursively page by page, with no section path.
 - **Duplicates:** exact duplicates are chunks with the same text after lowercasing and collapsing whitespace. Near-duplicates use a 0.95 cosine threshold on embeddings that include the source and section, which is untuned. Dedup only compares chunks within one ingest run.
 - **Semantic chunking:** `langchain-experimental` is unmaintained, so it is pinned to 0.4.2. Text without sentence punctuation (tables, lists) comes out as long chunks that are split by size. The semantic strategy has not been evaluated yet.
-- **Citations:** the prompt asks for them, but the code doesn't check them yet. `Answer.citations` and `Answer.warnings` are always empty.
+- **Confidence weights and completeness:** the weights (0.5, 0.3, 0.2) are guesses, not tuned on labelled answers, which needs the Task 9 golden set. Completeness is keyword overlap, so it checks that each part of the question is mentioned, not that it is answered correctly, and a correct answer that paraphrases the question scores low.
+- **Citations:** the check is deterministic, so it can't tell whether a cited block supports its sentence. Sentences are split with a simple regex, so an abbreviation such as "e.g." ends one, and a sentence with no letters or digits is not counted. A refusal is not checked.
 - **Refusal detection:** the status depends on the reply starting with exactly `I don't know`.
 - **Token limit:** by default Gemini spent about 440 hidden "thinking" tokens on a 36-token answer, which could use up `max_tokens: 600`. `generation.reasoning_effort: none` turns thinking off (`minimal` is rejected by the endpoint). An empty reply, or one cut off at the limit, is now an error with a warning and is never shown as an answer.
 - **Small evaluation set:** 15 questions, 13 of them scored for retrieval, written by one person from the same documents they test. The `unanswerable` questions are only 2, and one (GraphQL) scored a retrieval confidence of 0.56 in a quick check, above the 0.30 gate.
@@ -233,7 +257,6 @@ First, finish the current plan:
 
 Left out of the minimal generation step:
 
-- Parsing citations and flagging missing or out-of-range ones
 - Using an LLM judge to check that each citation supports its sentence
 - `--json` output
 - A structured refusal format

@@ -27,6 +27,11 @@ reranker:
   model: cross-encoder/ms-marco-MiniLM-L-6-v2
   min_confidence: 0.30     # sigmoid of top score; tune in Task 4
   fallback_sources: 3      # places to check, listed when the gate refuses
+confidence:               # the answer's composite score; the gate still uses retrieval alone
+  weight_retrieval: 0.5    # weights are relative; untuned until the Task 9 golden set exists
+  weight_citations: 0.3
+  weight_completeness: 0.2
+  min_term_overlap: 0.5    # share of a question part's key terms the answer must mention
 generation:
   model: gemini-3.8-flash
   temperature: 0

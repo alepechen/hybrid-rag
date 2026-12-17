@@ -123,14 +123,30 @@ def format_debug_table(results: Sequence[ScoredChunk]) -> str:
 
 
 def format_answer(result: Answer) -> str:
-    """The answer, its numbered sources and the confidence."""
-    sources = [
-        _source_line(number, source) for number, source in enumerate(result.sources, start=1)
-    ]
-    return "\n".join(
-        [result.text, "", "Sources:", *(sources or ["(none)"]), ""]
-        + [f"confidence: {result.confidence:.2f}"]
-    )
+    """The answer, its warnings, the cited sources, the other retrieved ones and the confidence.
+
+    Sources keep their `[n]` from the prompt. A refusal cites nothing, so its sources
+    (places to check) are all listed under `Sources:`.
+    """
+    numbered = list(enumerate(result.sources, start=1))
+    if result.status == "answered":
+        cited = [(n, s) for n, s in numbered if n in result.citations]
+        other = [(n, s) for n, s in numbered if n not in result.citations]
+    else:
+        cited, other = numbered, []
+    lines = [result.text, ""]
+    lines += [f"warning: {warning}" for warning in result.warnings]
+    lines += ["Sources:", *([_source_line(n, s) for n, s in cited] or ["(none)"])]
+    if other:
+        lines += ["", "Also retrieved:", *(_source_line(n, s) for n, s in other)]
+    confidence = f"confidence: {result.confidence:.2f}"
+    parts = result.confidence_breakdown
+    if "composite" in parts:
+        confidence += (
+            f" (retrieval {parts['retrieval']:.2f}, citations {parts['citation_coverage']:.2f}, "
+            f"completeness {parts['completeness']:.2f})"
+        )
+    return "\n".join([*lines, "", confidence])
 
 
 def _source_line(number: int, result: ScoredChunk) -> str:

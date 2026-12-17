@@ -1,6 +1,6 @@
 """Data models shared by ingestion, retrieval and generation."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 
@@ -61,3 +61,6 @@ class Answer:
     confidence: float
     status: Literal["answered", "insufficient_context"]
     warnings: list[str]
+    # `retrieval`, `citation_coverage`, `completeness` and `composite`. `confidence` is the
+    # composite. A refusal has only `retrieval`, which is also its `confidence`.
+    confidence_breakdown: dict[str, float] = field(default_factory=dict)

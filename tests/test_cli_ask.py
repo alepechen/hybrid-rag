@@ -19,17 +19,59 @@ SOURCES = [scored("a.md", "Config > Timeouts"), scored("b.pdf", page=3), scored(
 
 
 def test_answer_output() -> None:
-    result = Answer("It is 30 [1].", [], SOURCES, 0.8231, "answered", [])
+    result = Answer("It is 30 [1][3].", [1, 3], SOURCES, 0.8231, "answered", [])
 
     assert format_answer(result) == (
-        "It is 30 [1].\n"
+        "It is 30 [1][3].\n"
         "\n"
         "Sources:\n"
         "[1] a.md › Config > Timeouts\n"
-        "[2] b.pdf (p. 3)\n"
         "[3] c.md\n"
         "\n"
+        "Also retrieved:\n"
+        "[2] b.pdf (p. 3)\n"
+        "\n"
         "confidence: 0.82"
+    )
+
+
+def test_answer_output_shows_warnings_and_no_cited_sources() -> None:
+    result = Answer("It is 30.", [], SOURCES[:1], 0.4, "answered", ["the answer has no citations"])
+
+    assert format_answer(result) == (
+        "It is 30.\n"
+        "\n"
+        "warning: the answer has no citations\n"
+        "Sources:\n"
+        "(none)\n"
+        "\n"
+        "Also retrieved:\n"
+        "[1] a.md › Config > Timeouts\n"
+        "\n"
+        "confidence: 0.40"
+    )
+
+
+def test_refusal_lists_its_places_to_check_under_sources() -> None:
+    result = Answer("I don't know.", [], SOURCES[:2], 0.1, "insufficient_context", [])
+
+    out = format_answer(result)
+
+    assert "Sources:\n[1] a.md › Config > Timeouts\n[2] b.pdf (p. 3)\n" in out
+    assert "Also retrieved" not in out
+
+
+def test_answer_output_shows_the_confidence_breakdown() -> None:
+    breakdown = {
+        "retrieval": 0.9,
+        "citation_coverage": 0.5,
+        "completeness": 1.0,
+        "composite": 0.7,
+    }
+    result = Answer("It is 30 [1].", [1], SOURCES, 0.7, "answered", [], breakdown)
+
+    assert format_answer(result).endswith(
+        "confidence: 0.70 (retrieval 0.90, citations 0.50, completeness 1.00)"
     )
 
 
@@ -79,7 +121,7 @@ def test_ask_prints_the_answer_sources_and_confidence(replies, capsys, flags, ha
 
     out = capsys.readouterr().out
     assert "It is 30 [1].\n\nSources:\n[1] a.md" in out
-    assert out.endswith("confidence: 0.90\n")
+    assert out.endswith("confidence: 0.75 (retrieval 0.90, citations 1.00, completeness 0.00)\n")
     assert ("section or page" in out) == has_table
 
 

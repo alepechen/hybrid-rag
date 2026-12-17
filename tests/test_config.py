@@ -95,6 +95,8 @@ def test_invalid_override_is_rejected(config_path: Path) -> None:
         ("percentile: 95", "percentile: 120", "semantic_breakpoint_percentile"),
         ("semantic_min_chars: 200", "semantic_min_chars: 800", "semantic_min_chars"),
         ("near_dup_threshold: 0.95", "near_dup_threshold: 1.5", "near_dup_threshold"),
+        ("weight_citations: 0.3", "weight_citations: -1", "confidence weights"),
+        ("min_term_overlap: 0.5", "min_term_overlap: 0", "min_term_overlap"),
         ("  near_dup_threshold: 0.95", "  near_dup: 0.95", "dedup"),
     ],
 )

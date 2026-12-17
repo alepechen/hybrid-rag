@@ -71,6 +71,14 @@ class RerankerConfig:
 
 
 @dataclass(frozen=True)
+class ConfidenceConfig:
+    weight_retrieval: float
+    weight_citations: float
+    weight_completeness: float
+    min_term_overlap: float
+
+
+@dataclass(frozen=True)
 class GenerationConfig:
     model: str
     temperature: float
@@ -92,6 +100,7 @@ class Config:
     embedding: EmbeddingConfig
     retrieval: RetrievalConfig
     reranker: RerankerConfig
+    confidence: ConfidenceConfig
     generation: GenerationConfig
     tracing: TracingConfig
     # Kept out of repr and `to_dict` so the secrets are never printed.
@@ -161,6 +170,16 @@ def _validate(config: Config) -> None:
         raise ConfigError("chunking.semantic_breakpoint_percentile must be above 0 and at most 100")
     if not 0 <= config.chunking.semantic_min_chars < config.chunking.chunk_size:
         raise ConfigError("chunking.semantic_min_chars must be >= 0 and smaller than chunk_size")
+    confidence = config.confidence
+    weights = [
+        confidence.weight_retrieval,
+        confidence.weight_citations,
+        confidence.weight_completeness,
+    ]
+    if min(weights) < 0 or sum(weights) == 0:
+        raise ConfigError("confidence weights must be >= 0, and not all 0")
+    if not 0 < confidence.min_term_overlap <= 1:
+        raise ConfigError("confidence.min_term_overlap must be above 0 and at most 1")
     if not 0 < config.dedup.near_dup_threshold <= 1:
         raise ConfigError("dedup.near_dup_threshold must be above 0 and at most 1")
 

@@ -4,6 +4,8 @@ from collections.abc import Sequence
 
 from rag import tracing
 from rag.config import Config
+from rag.generate.citations import check_citations
+from rag.generate.confidence import score_answer
 from rag.generate.llm import LLM
 from rag.generate.prompt import SYSTEM_PROMPT, build_user_message
 from rag.models import Answer, ScoredChunk
@@ -21,7 +23,11 @@ def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Ans
     Below `reranker.min_confidence`, or with no chunks at all, this returns a refusal
     without calling the LLM. That refusal's `sources` are places to check manually.
     Otherwise `sources` holds every chunk sent to the LLM, so `[n]` in the text is
-    `sources[n - 1]`. `citations` and `warnings` are left empty for now.
+    `sources[n - 1]`. A real answer is then checked (see `check_citations`): `citations`
+    lists the blocks it cites, `warnings` says what was wrong, and bad citation numbers
+    are removed from `text`. `confidence` is then the composite of retrieval confidence, citation
+    coverage and completeness (see `score_answer`). A refusal has neither, and keeps the
+    retrieval confidence.
     """
     with tracing.trace_metadata():
         tracing.record(
@@ -41,22 +47,40 @@ def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Ans
                 confidence=result.confidence,
                 status="insufficient_context",
                 warnings=[],
+                confidence_breakdown={"retrieval": result.confidence},
             )
         else:
             reply = llm.complete(SYSTEM_PROMPT, build_user_message(question, result.chunks))
-            final = Answer(
-                text=reply,
-                citations=[],
-                sources=result.chunks,
-                confidence=result.confidence,
-                status="insufficient_context" if reply.startswith(REFUSAL_PREFIX) else "answered",
-                warnings=[],
-            )
+            if reply.startswith(REFUSAL_PREFIX):
+                final = Answer(
+                    reply,
+                    [],
+                    result.chunks,
+                    result.confidence,
+                    "insufficient_context",
+                    [],
+                    {"retrieval": result.confidence},
+                )
+            else:
+                checked = check_citations(reply, len(result.chunks))
+                scores = score_answer(question, checked.text, result.confidence, config.confidence)
+                final = Answer(
+                    text=checked.text,
+                    citations=checked.citations,
+                    sources=result.chunks,
+                    confidence=scores["composite"],
+                    status="answered",
+                    warnings=checked.warnings,
+                    confidence_breakdown=scores,
+                )
         tracing.record(
             output={
                 "text": final.text,
                 "status": final.status,
                 "confidence": final.confidence,
+                "confidence_breakdown": final.confidence_breakdown,
+                "citations": final.citations,
+                "warnings": final.warnings,
                 "sources": tracing.chunk_summaries(final.sources),
             }
         )

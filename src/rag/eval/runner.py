@@ -4,7 +4,7 @@ import itertools
 import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -65,6 +65,8 @@ class EndToEndRow:
     confidence: float
     cited: bool
     error: str | None = None
+    warnings: list[str] = field(default_factory=list)
+    composite: float | None = None
 
 
 def run_end_to_end(
@@ -94,8 +96,11 @@ def run_end_to_end(
                 type=q.type,
                 answerable=bool(q.evidence),
                 status=result.status,
-                confidence=result.confidence,
+                # The gate uses retrieval confidence, so that is what the threshold is tuned on.
+                confidence=result.confidence_breakdown.get("retrieval", result.confidence),
                 cited=bool(CITATION.search(result.text)),
+                warnings=list(result.warnings),
+                composite=result.confidence_breakdown.get("composite"),
             )
         )
     return rows
@@ -132,6 +137,7 @@ def end_to_end_summary(rows: Sequence[EndToEndRow]) -> dict:
         "false_refusals": sum(r.status == "insufficient_context" for r in answerable),
         "answerable_total": len(answerable),
         "answered_without_citation": sum(not r.cited for r in answered),
+        "citation_warnings": sum(bool(r.warnings) for r in done),
         "failed": [r.id for r in rows if r.status is None],
         "suggested_min_confidence": suggest_threshold(
             [r.confidence for r in answerable], [r.confidence for r in unanswerable]
@@ -193,6 +199,7 @@ def render_markdown(
             f"{d['unanswerable_total']}",
             f"- answerable wrongly refused: {d['false_refusals']} of {d['answerable_total']}",
             f"- answered with no [n] citation: {d['answered_without_citation']}",
+            f"- answers with citation warnings: {d['citation_warnings']}",
         ]
         if d["failed"]:
             out.append(f"- LLM call failed (excluded from the counts above): {d['failed']}")
@@ -201,13 +208,14 @@ def render_markdown(
             f"- suggested min_confidence: {'n/a' if suggested is None else f'{suggested:.2f}'} "
             f"(current {current}; update config.yaml by hand)",
             "",
-            "| id | type | status | confidence | cited |",
-            "|---|---|---|---|---|",
+            "| id | type | status | confidence | composite | cited | citation warnings |",
+            "|---|---|---|---|---|---|---|",
         ]
         for r in sorted(rows, key=lambda r: (r.answerable, r.confidence)):
             out.append(
                 f"| {r.id} | {r.type} | {r.status or 'error'} | {r.confidence:.2f} "
-                f"| {'yes' if r.cited else 'no'} |"
+                f"| {'-' if r.composite is None else f'{r.composite:.2f}'} "
+                f"| {'yes' if r.cited else 'no'} | {'; '.join(r.warnings) or '-'} |"
             )
     return "\n".join(out) + "\n"
 
