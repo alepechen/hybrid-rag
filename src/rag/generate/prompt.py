@@ -10,8 +10,11 @@ Rules:
 - End every sentence that states a fact with citations like [1] or [2][4].
 - Copy config keys, function names and error codes exactly as written.
 - Do not use outside knowledge.
-- If the context does not contain the answer, reply exactly:
-  I don't know based on the provided documents.
+- If the context does not contain the answer, reply with only this JSON and nothing else:
+  {"found": ["what the context does say about the question"],
+   "missing": ["what the question asks that the context lacks"],
+   "check_manually": ["file names, as written in the block headers, worth reading"]}
+  Use an empty list where nothing applies.
 - At most 6 sentences."""
 
 

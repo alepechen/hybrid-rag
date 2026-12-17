@@ -1,0 +1,335 @@
+# The golden set: the 15 questions of questions.yaml, unchanged, plus new ones. Validate with:
+#   rag eval --validate
+#
+# Same schema as questions.yaml (see the comment there), plus two required fields:
+#   reference_answer:  what a correct answer says, short. For `unanswerable` questions, say
+#                      that the system should refuse. For `ambiguous` ones, say what the
+#                      expected behaviour is (for example, name the readings or ask which).
+#   split:             dev | test. About 20% of the questions are dev, spread across the types.
+#                      Tuning (Tasks 10 and 11) uses dev only; the README reports test.
+#
+# Types: lookup | keyword | multi_section | multi_hop | unanswerable | ambiguous
+#   multi_hop:  the answer needs 2+ evidence items from at least 2 different files.
+#   ambiguous:  has evidence, and more than one reasonable reading.
+#
+# Still to write by hand (the agent drafted only lookup and keyword questions):
+#   multi_hop ~8, unanswerable ~6 more (near misses that sound in scope), ambiguous ~5.
+#   Add them below with the next ids (q35, ...) and give each a split, so that each type
+#   with 5 or more questions has both dev and test.
+#
+# Drafted questions q16-q34 need a read-through: check each question and its reference answer.
+#
+# - id: q35
+#   type: multi_hop
+#   question: ...
+#   evidence:
+#     - source: first-file.md
+#       contains: "a 3-8 word phrase copied from it"
+#     - source: second-file.md
+#       contains: "a 3-8 word phrase copied from it"
+#   reference_answer: "..."
+#   split: test
+
+- id: q01
+  type: lookup
+  question: "What status code does a RedirectResponse use by default?"
+  evidence:
+    - source: custom-response.md
+      contains: "307 status code (Temporary Redirect)"
+  reference_answer: "307 (Temporary Redirect)."
+  split: test
+
+- id: q02
+  type: lookup
+  question: "What response does FastAPI return when a request body is larger than the limit?"
+  evidence:
+    - source: request-body-limits.md
+      contains: "413 Content Too Large"
+  reference_answer: "413 Content Too Large."
+  split: test
+
+- id: q03
+  type: lookup
+  question: "How can I set a cookie without returning a Response object directly?"
+  evidence:
+    - source: response-cookies.md
+      contains: "set cookies in that *temporary* response object"
+  reference_answer: "Declare a parameter of type Response in the path operation function and set the cookies on that temporary response object."
+  split: test
+
+- id: q04
+  type: lookup
+  question: "How do I make custom response headers visible to a client running in a browser?"
+  evidence:
+    - source: response-headers.md
+      contains: "add them to your CORS configurations"
+  reference_answer: "Add them to your CORS configuration, using the expose_headers parameter."
+  split: test
+
+- id: q05
+  type: lookup
+  question: "When does the code before the yield in a lifespan function run?"
+  evidence:
+    - source: events2.pdf
+      contains: "before the `yield`, will be executed"
+  reference_answer: "It runs before the application starts."
+  split: dev
+
+- id: q06
+  type: lookup
+  question: "How do I run the server when a proxy strips a path prefix before forwarding requests?"
+  evidence:
+    - source: behind-a-proxy.md
+      contains: "configure the server with `fastapi run --root-path`"
+  reference_answer: "Start the server with `fastapi run --root-path` set to the prefix the proxy strips."
+  split: test
+
+- id: q07
+  type: keyword
+  question: "What does the --forwarded-allow-ips option do?"
+  evidence:
+    - source: behind-a-proxy.md
+      contains: "pass the IP addresses that should be trusted"
+  reference_answer: "It sets the IP addresses that are trusted to read the proxy's forwarded headers; \"*\" trusts all incoming IPs."
+  split: test
+
+- id: q08
+  type: keyword
+  question: "What does FASTAPI_OTEL_AUTO_CONFIGURE=true enable?"
+  evidence:
+    - source: opentelemetry.md
+      contains: "enables FastAPI's automatic exporter setup"
+  reference_answer: "FastAPI's automatic exporter setup for OpenTelemetry."
+  split: test
+
+- id: q09
+  type: keyword
+  question: "What does max_part_size limit?"
+  evidence:
+    - source: request-body-limits.md
+      contains: "maximum size in bytes of each text field"
+  reference_answer: "The maximum size in bytes of each text field (the default is 1 MiB)."
+  split: test
+
+- id: q10
+  type: keyword
+  question: "When does the exit code of a dependency run with Depends(scope=\"function\")?"
+  evidence:
+    - source: advanced-dependencies.md
+      contains: "Using `Depends(scope=\"function\")`, the exit code after"
+  reference_answer: "Right after the path operation function finishes, before the response is sent to the client."
+  split: test
+
+- id: q11
+  type: keyword
+  question: "Does TrustedHostMiddleware support wildcard domains in allowed_hosts?"
+  evidence:
+    - source: middleware.md
+      contains: "Wildcard domains such as `*.example.com` are supported"
+  reference_answer: "Yes. Wildcard domains such as *.example.com are supported, for matching subdomains."
+  split: dev
+
+- id: q12
+  type: multi_section
+  question: "How can I set both the status code and the headers of the response without returning a Response directly?"
+  evidence:
+    - source: response-change-status-code.md
+      contains: "set the `status_code` in that *temporary* response object"
+    - source: response-headers.md
+      contains: "set headers in that *temporary* response object"
+  reference_answer: "Declare a Response parameter in the path operation function and set the status_code and the headers on that temporary response object. FastAPI uses them in the final response."
+  split: test
+
+- id: q13
+  type: multi_section
+  question: "I return a JSONResponse with status code 201 directly. Will it appear in the OpenAPI docs, and how do I document it?"
+  evidence:
+    - source: additional-status-codes.md
+      contains: "they won't be included in the OpenAPI schema"
+    - source: additional-responses.md
+      contains: "status code `404` that uses a Pydantic model"
+  reference_answer: "No. Responses returned directly are not included in the OpenAPI schema. Document them with the `responses` parameter (Additional Responses in OpenAPI)."
+  split: dev
+
+- id: q14
+  type: unanswerable
+  question: "How do I deploy a FastAPI app to Kubernetes with a Helm chart?"
+  reference_answer: "The documents don't cover deploying to Kubernetes or Helm charts, so the system should say it doesn't know."
+  split: test
+
+- id: q15
+  type: unanswerable
+  question: "How do I add GraphQL support to a FastAPI app?"
+  reference_answer: "The documents don't cover GraphQL, so the system should say it doesn't know."
+  split: test
+
+- id: q16
+  type: lookup
+  question: "Since which FastAPI version can dataclasses be used to power a web API?"
+  evidence:
+    - source: dataclasses.md
+      contains: "available since FastAPI version `0.67.0`"
+  reference_answer: "Since FastAPI version 0.67.0."
+  split: test
+
+- id: q17
+  type: lookup
+  question: "What can I swap in for the standard dataclasses if the automatic API docs show errors?"
+  evidence:
+    - source: dataclasses.md
+      contains: "swap the standard `dataclasses` with `pydantic.dataclasses`"
+  reference_answer: "Use pydantic.dataclasses, which is a drop-in replacement for the standard dataclasses."
+  split: test
+
+- id: q18
+  type: lookup
+  question: "In which FastAPI version was streaming pure binary data or strings added?"
+  evidence:
+    - source: stream-data.md
+      contains: "Added in FastAPI 0.134.0"
+  reference_answer: "FastAPI 0.134.0."
+  split: test
+
+- id: q19
+  type: lookup
+  question: "How do I make a streamed response tell the client what type of data it is receiving?"
+  evidence:
+    - source: stream-data.md
+      contains: "create a custom sub-class of `StreamingResponse`"
+  reference_answer: "Create a custom subclass of StreamingResponse that sets media_type (for example image/png) and use it as the response_class, so the Content-Type header is set."
+  split: dev
+
+- id: q20
+  type: lookup
+  question: "How do I stop reading a regular file from blocking the event loop in a streaming endpoint?"
+  evidence:
+    - source: stream-data.md
+      contains: "declare the *path operation function* with regular `def`"
+  reference_answer: "Declare the path operation function with regular def instead of async def, so FastAPI runs it in a threadpool worker."
+  split: test
+
+- id: q21
+  type: lookup
+  question: "Why can't I put a Pydantic model straight into a JSONResponse?"
+  evidence:
+    - source: response-directly.md
+      contains: "cannot put a Pydantic model in a `JSONResponse`"
+  reference_answer: "FastAPI makes no changes to a Response you return, so the content must first be converted to a dict with JSON-compatible types (datetime, UUID and so on), for example with jsonable_encoder."
+  split: test
+
+- id: q22
+  type: lookup
+  question: "When I return a Response directly, does FastAPI validate, serialize or document the data?"
+  evidence:
+    - source: response-directly.md
+      contains: "is not validated, converted (serialized), or documented automatically"
+  reference_answer: "No. The data is not validated, converted or documented automatically. You can still document it using Additional Responses in OpenAPI."
+  split: test
+
+- id: q23
+  type: lookup
+  question: "What does HTTPSRedirectMiddleware do with incoming http or ws requests?"
+  evidence:
+    - source: middleware.md
+      contains: "redirected to the secure scheme instead"
+  reference_answer: "It redirects them to the secure scheme (https or wss)."
+  split: test
+
+- id: q24
+  type: lookup
+  question: "Which responses does GZipMiddleware leave uncompressed by default?"
+  evidence:
+    - source: middleware.md
+      contains: "smaller than this minimum size in bytes"
+  reference_answer: "Responses smaller than minimum_size, which defaults to 500 bytes."
+  split: dev
+
+- id: q25
+  type: lookup
+  question: "What status code does TrustedHostMiddleware send when the Host header is not valid?"
+  evidence:
+    - source: middleware.md
+      contains: "then a `400` response will be sent"
+  reference_answer: "A 400 response."
+  split: test
+
+- id: q26
+  type: lookup
+  question: "Which OpenAPI version does FastAPI generate, and why does it matter for SDK generators?"
+  evidence:
+    - source: generate-clients.md
+      contains: "automatically generates **OpenAPI 3.1** specifications"
+  reference_answer: "OpenAPI 3.1, so any SDK generator you use must support that version."
+  split: test
+
+- id: q27
+  type: lookup
+  question: "How does FastAPI build the default operation ID of a path operation?"
+  evidence:
+    - source: generate-clients.md
+      contains: "uses the **function name**, the **path**, and the"
+  reference_answer: "From the function name, the path and the HTTP method (operation), which keeps the IDs unique."
+  split: test
+
+- id: q28
+  type: lookup
+  question: "How do I customize how FastAPI generates unique IDs for path operations?"
+  evidence:
+    - source: generate-clients.md
+      contains: "as the `generate_unique_id_function` parameter"
+  reference_answer: "Write a function that takes an APIRoute and returns a string, and pass it as the generate_unique_id_function parameter."
+  split: test
+
+- id: q29
+  type: lookup
+  question: "What telemetry does FastAPI provide by default for HTTP requests?"
+  evidence:
+    - source: opentelemetry.md
+      contains: "for HTTP request traces, metrics, and logs"
+  reference_answer: "Traces, metrics and logs for HTTP requests (WebSocket connections provide traces and logs). A monitoring service has to be configured to receive them."
+  split: dev
+
+- id: q30
+  type: keyword
+  question: "Before FastAPI 0.118.0, why couldn't a StreamingResponse use a database session from a dependency with yield?"
+  evidence:
+    - source: advanced-dependencies.md
+      contains: "would not be able to use that session"
+  reference_answer: "The dependency's exit code ran right before the response was sent, so the session was already closed when the StreamingResponse tried to use it while streaming. This was reverted in 0.118.0."
+  split: test
+
+- id: q31
+  type: keyword
+  question: "What does the media_type attribute do in a custom StreamingResponse subclass?"
+  evidence:
+    - source: stream-data.md
+      contains: "using the `media_type` attribute"
+  reference_answer: "It sets the Content-Type header of the response (for example image/png), so the client knows what data it is receiving."
+  split: test
+
+- id: q32
+  type: keyword
+  question: "Does FastAPI use jsonable_encoder when a response_model or return type is declared?"
+  evidence:
+    - source: response-directly.md
+      contains: "won't use the `jsonable_encoder` to convert the data"
+  reference_answer: "No. It takes the JSON bytes that Pydantic generates from the response model and returns a Response with the application/json media type directly."
+  split: test
+
+- id: q33
+  type: keyword
+  question: "Which parameter do I set on a JSONResponse to return 201 Created for a newly created item?"
+  evidence:
+    - source: additional-status-codes.md
+      contains: "setting the `status_code` that you want"
+  reference_answer: "Return a JSONResponse directly and set its status_code to 201. It is not serialized with a model, and it is not included in the OpenAPI schema."
+  split: test
+
+- id: q34
+  type: keyword
+  question: "Which response_class do I declare so that I can use yield to send data chunk by chunk?"
+  evidence:
+    - source: stream-data.md
+      contains: "declare a `response_class=StreamingResponse` in your"
+  reference_answer: "StreamingResponse: with response_class=StreamingResponse you can use yield to send each chunk of data."
+  split: dev

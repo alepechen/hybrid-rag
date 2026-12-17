@@ -54,7 +54,14 @@ def test_low_confidence_refuses_without_calling_the_llm(config: Config) -> None:
 
     assert llm.calls == []
     assert result == Answer(
-        REFUSAL, [], chunks[:3], 0.49, "insufficient_context", [], {"retrieval": 0.49}
+        REFUSAL,
+        [],
+        chunks[:3],
+        0.49,
+        "insufficient_context",
+        [],
+        {"retrieval": 0.49},
+        {"found": [], "missing": [], "check_manually": ["a.md", "b.md", "c.md"]},
     )
     assert retriever.calls == [(QUESTION, "hybrid", "headers")]
 
@@ -164,3 +171,61 @@ def test_llm_refusal_is_not_checked_for_citations(config: Config) -> None:
 
     assert (result.status, result.warnings, result.confidence) == ("insufficient_context", [], 0.8)
     assert result.confidence_breakdown == {"retrieval": 0.8}
+
+
+REFUSAL_JSON = (
+    '{"found": ["max_retries exists"], "missing": ["its default"], '
+    '"check_manually": ["b.md", "ghost.md", "b.md"]}'
+)
+
+
+def test_json_refusal_fills_the_structure_and_drops_unknown_files(config: Config) -> None:
+    chunks = [scored("a.md"), scored("b.md")]
+
+    result = answer(
+        QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeLLM(REFUSAL_JSON)
+    )
+
+    assert (result.status, result.text, result.confidence) == ("insufficient_context", REFUSAL, 0.8)
+    assert result.refusal == {
+        "found": ["max_retries exists"],
+        "missing": ["its default"],
+        "check_manually": ["b.md"],
+    }
+    assert (result.citations, result.warnings, result.sources) == ([], [], chunks)
+
+
+def test_json_refusal_with_no_known_files_falls_back_to_the_closest_places(config: Config) -> None:
+    reply = '{"found": [], "missing": ["x"], "check_manually": ["ghost.md"]}'
+    chunks = [scored("a.md", "Setup"), scored("a.md", "Usage"), scored("b.md")]
+
+    result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeLLM(reply))
+
+    assert result.refusal["check_manually"] == ["a.md", "b.md"]
+
+
+def test_fenced_json_refusal_is_accepted(config: Config) -> None:
+    reply = f"```json\n{REFUSAL_JSON}\n```"
+
+    result = answer(
+        QUESTION, config, FakeRetriever(RetrievalResult([scored("b.md")], 0.8)), FakeLLM(reply)
+    )
+
+    assert result.status == "insufficient_context" and result.refusal is not None
+
+
+def test_invalid_refusal_json_falls_back_to_the_string_check(config: Config) -> None:
+    retriever = FakeRetriever(RetrievalResult([scored("a.md")], 0.8))
+    old_style = "I don't know. Maybe " + '{"found": 1}.'
+
+    refused = answer(QUESTION, config, retriever, FakeLLM(old_style))
+    broken = answer(QUESTION, config, retriever, FakeLLM('{"found": [}'))
+
+    assert (refused.status, refused.text, refused.refusal) == (
+        "insufficient_context",
+        old_style,
+        None,
+    )
+    # Not JSON and not an "I don't know": it is treated as an ordinary, uncited answer.
+    assert (broken.status, broken.refusal) == ("answered", None)
+    assert broken.warnings == ["the answer has no citations"]

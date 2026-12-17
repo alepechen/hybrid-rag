@@ -40,7 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     evaluate = commands.add_parser("eval", help="run the evaluation")
     evaluate.add_argument(
-        "--validate", action="store_true", help="check eval/questions.yaml against the documents"
+        "--validate",
+        action="store_true",
+        help="check eval/questions.yaml and eval/golden.yaml against the documents",
     )
     evaluate.add_argument(
         "--retrieval-only", action="store_true", help="skip the end-to-end pass (no LLM calls)"
@@ -128,6 +130,8 @@ def format_answer(result: Answer) -> str:
     Sources keep their `[n]` from the prompt. A refusal cites nothing, so its sources
     (places to check) are all listed under `Sources:`.
     """
+    if result.refusal is not None:
+        return _format_refusal(result)
     numbered = list(enumerate(result.sources, start=1))
     if result.status == "answered":
         cited = [(n, s) for n, s in numbered if n in result.citations]
@@ -149,9 +153,34 @@ def format_answer(result: Answer) -> str:
     return "\n".join([*lines, "", confidence])
 
 
+def _format_refusal(result: Answer) -> str:
+    """The refusal, then what was found, what is missing and where to look.
+
+    Empty lists are left out. A file to check is shown with each place in it that was
+    retrieved, or alone if none was.
+    """
+    assert result.refusal is not None
+    lines = [result.text, ""]
+    for title, key in (("Found", "found"), ("Missing", "missing")):
+        if result.refusal[key]:
+            lines += [f"{title}:", *(f"- {item}" for item in result.refusal[key])]
+    if result.refusal["check_manually"]:
+        lines.append("Check manually:")
+        for name in result.refusal["check_manually"]:
+            places = [_place(source) for source in result.sources if source.chunk.source == name]
+            lines += [f"- {place}" for place in dict.fromkeys(places)] or [f"- {name}"]
+    lines += ["", f"confidence: {result.confidence:.2f}"]
+    return "\n".join(lines)
+
+
 def _source_line(number: int, result: ScoredChunk) -> str:
     """`[n] source › section (p. N)`, leaving out what the chunk doesn't have."""
-    line = f"[{number}] {result.chunk.source}"
+    return f"[{number}] {_place(result)}"
+
+
+def _place(result: ScoredChunk) -> str:
+    """`source › section (p. N)`, leaving out what the chunk doesn't have."""
+    line = result.chunk.source
     if result.chunk.section:
         line += f" › {result.chunk.section}"
     if result.chunk.page is not None:
@@ -204,7 +233,7 @@ def _print_trace_url(debug: bool) -> None:
 def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
     import openai
 
-    from rag.eval.questions import load_questions, validate_questions
+    from rag.eval.questions import golden_problems, load_questions, validate_questions
     from rag.eval.runner import run_end_to_end, run_matrix, write_results
     from rag.generate.answer import answer
     from rag.generate.llm import LLM, LLMError
@@ -214,10 +243,16 @@ def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
     eval_dir = config.paths.docs_dir.parent.parent / "eval"
     path = eval_dir / "questions.yaml"
     problems = validate_questions(path, config.paths.docs_dir)
+    files = [path]
+    golden = eval_dir / "golden.yaml"
+    if validate_only and golden.is_file():
+        files.append(golden)
+        problems += golden_problems(golden, path, config.paths.docs_dir)
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems or validate_only:
-        print(f"{path}: {len(problems)} problem(s)" if problems else f"{path}: valid")
+        names = " and ".join(str(file) for file in files)
+        print(f"{names}: {len(problems)} problem(s)" if problems else f"{names}: valid")
         return 1 if problems else 0
     questions = load_questions(path)
     if not questions:

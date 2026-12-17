@@ -64,3 +64,6 @@ class Answer:
     # `retrieval`, `citation_coverage`, `completeness` and `composite`. `confidence` is the
     # composite. A refusal has only `retrieval`, which is also its `confidence`.
     confidence_breakdown: dict[str, float] = field(default_factory=dict)
+    # `found`, `missing` and `check_manually` (source file names). Set on a refusal that has
+    # this structure: every gate refusal, and an LLM refusal that returned valid JSON.
+    refusal: dict[str, list[str]] | None = None

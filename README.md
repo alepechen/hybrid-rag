@@ -16,6 +16,7 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 | 7. Chunking and dedup       | Semantic chunker, near-duplicate removal (no processed copies) | Implemented; not yet run on the corpus  |
 | 8. Citation check           | Deterministic `[n]` check, cited sources, eval warnings       | Implemented; manual check pending       |
 | Confidence scorer           | Composite of retrieval, citation coverage and completeness    | Implemented; weights untuned            |
+| 9. Golden set (part 1)      | `eval/golden.yaml`: 34 of about 50 questions, with splits     | Partly done; needs your questions       |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
 
@@ -47,7 +48,7 @@ The first question downloads the reranker model (about 90 MB).
 | `rag ask "..." --no-rerank`                        | Keeps the order from before reranking                |
 | `rag eval --retrieval-only`                        | Scores retrieval on the 15 questions; no LLM calls   |
 | `rag eval`                                         | Also runs the end-to-end pass (about 15 LLM calls)   |
-| `rag eval --validate`                              | Checks `eval/questions.yaml` against the documents   |
+| `rag eval --validate`                              | Checks both question files against the documents     |
 
 Tunable settings, such as chunk sizes, k values, model names and thresholds, are in [`config.yaml`](config.yaml).
 
@@ -119,6 +120,34 @@ Every real answer gets three scores between 0 and 1, and `Answer.confidence` is 
 - **Composite:** weights are `confidence.weight_*` in `config.yaml` (0.5, 0.3, 0.2) and are relative, so they need not sum to 1.
 
 `rag ask` prints `confidence: 0.75 (retrieval 0.90, citations 1.00, completeness 0.00)`, and `Answer.confidence_breakdown` holds the same numbers. A refusal keeps only the retrieval score. The composite replaces Task 8's "halve the confidence when nothing is cited", since zero citation coverage already lowers it. The gate and the eval's `min_confidence` suggestion still use the retrieval score, because the other two scores don't exist before the LLM call; the eval table adds a `composite` column.
+
+### Structured refusal (Task 11, part 2)
+
+A refusal now says what it found, what is missing and where to look. `Answer.refusal` holds `{"found": [...], "missing": [...], "check_manually": [file names]}`.
+
+- **From the LLM:** the prompt asks for this JSON when the context isn't enough. `generate/refusal.py` accepts it bare or in a code fence. `check_manually` is cut to files that were in the context, and falls back to the closest places if none are. `Answer.text` is the standard `I don't know based on the provided documents.`
+- **From the gate:** it makes no LLM call, so `found` and `missing` are empty and `check_manually` lists the closest files.
+- **Fallback:** a reply that isn't valid refusal JSON but starts with `I don't know` is still a refusal, with `refusal` set to `None`. A reply that is neither is treated as an ordinary answer.
+- **Output:** `rag ask` prints `Found:`, `Missing:` and `Check manually:`, leaving out empty lists. Each file is shown with the places in it that were retrieved. A refusal without this structure still lists its sources under `Sources:`.
+
+### Golden set (Task 9, part 1)
+
+[`eval/golden.yaml`](eval/golden.yaml) is the larger evaluation set. It holds the 15 original questions, unchanged, and 19 drafted ones. Every question has a `reference_answer` and a `split` (`dev` or `test`).
+
+| Type            | Now | Target | Written by                              |
+| --------------- | --- | ------ | --------------------------------------- |
+| `lookup`        | 20  | ~20    | drafted by the agent, needs your review |
+| `keyword`       | 10  | ~10    | drafted by the agent, needs your review |
+| `multi_section` | 2   | 2      | original                                |
+| `multi_hop`     | 0   | ~8     | you                                     |
+| `unanswerable`  | 2   | ~8     | you (include near misses)               |
+| `ambiguous`     | 0   | ~5     | you                                     |
+
+- **Splits:** 7 of the 34 questions are `dev` (about 20%), spread across the types that have enough questions. Tuning in Tasks 10 and 11 should use `dev` only, and results should be reported on `test`.
+- **New types:** `multi_hop` needs evidence from at least 2 different files. `ambiguous` needs evidence and states the expected behaviour in its `reference_answer`.
+- **Validation:** `rag eval --validate` checks both files. For the golden set it also checks that every phrase is in its file, that each question has a reference answer and a split, that the 15 originals are unchanged, that a type with 5 or more questions has both splits, and that dev is 10–30% once there are 20 or more questions.
+- **Keyword questions:** the drafted ones use identifiers that appear in several files (`StreamingResponse`, `media_type`, `jsonable_encoder`, `status_code`, `response_class`), so BM25 has to pick the right one. The relevance rule counts only the one labelled file, so a chunk from another file that also answers the question is scored as a miss.
+- **Not yet used:** `rag eval` still scores `questions.yaml`. The golden set is run by the Task 9 suite, which isn't built yet.
 
 ### Retrieval (Task 2)
 
@@ -207,7 +236,7 @@ Replace the placeholders with the prices on Google's pricing page if you move to
 
 ## Testing
 
-Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 327 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
+Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 361 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
 
 ## Results
 
@@ -240,6 +269,7 @@ What the numbers show:
 - **PDF structure:** PDFs have no reliable headers, so the `headers` strategy splits them recursively page by page, with no section path.
 - **Duplicates:** exact duplicates are chunks with the same text after lowercasing and collapsing whitespace. Near-duplicates use a 0.95 cosine threshold on embeddings that include the source and section, which is untuned. Dedup only compares chunks within one ingest run.
 - **Semantic chunking:** `langchain-experimental` is unmaintained, so it is pinned to 0.4.2. Text without sentence punctuation (tables, lists) comes out as long chunks that are split by size. The semantic strategy has not been evaluated yet.
+- **Refusal JSON:** the `found` and `missing` lists are the model's own words, so they can be wrong or vague. Only the file names are checked, against the context. A broken JSON reply that doesn't start with `I don't know` is shown as an answer, with a no-citation warning.
 - **Confidence weights and completeness:** the weights (0.5, 0.3, 0.2) are guesses, not tuned on labelled answers, which needs the Task 9 golden set. Completeness is keyword overlap, so it checks that each part of the question is mentioned, not that it is answered correctly, and a correct answer that paraphrases the question scores low.
 - **Citations:** the check is deterministic, so it can't tell whether a cited block supports its sentence. Sentences are split with a simple regex, so an abbreviation such as "e.g." ends one, and a sentence with no letters or digits is not counted. A refusal is not checked.
 - **Refusal detection:** the status depends on the reply starting with exactly `I don't know`.

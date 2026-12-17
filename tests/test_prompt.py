@@ -1,4 +1,3 @@
-from rag.generate.answer import REFUSAL
 from rag.generate.prompt import SYSTEM_PROMPT, format_context
 from rag.models import Chunk, ScoredChunk
 
@@ -34,5 +33,6 @@ def test_no_chunks_give_an_empty_context() -> None:
     assert format_context([]) == ""
 
 
-def test_system_prompt_asks_for_the_same_refusal_as_the_gate() -> None:
-    assert REFUSAL in SYSTEM_PROMPT
+def test_system_prompt_asks_for_the_refusal_json() -> None:
+    for key in ("found", "missing", "check_manually"):
+        assert f'"{key}"' in SYSTEM_PROMPT

@@ -135,3 +135,44 @@ def test_ask_reports_llm_errors_without_a_traceback(replies, capsys) -> None:
 def test_ask_rejects_an_empty_question(replies, capsys) -> None:
     assert main(["ask", "  "]) == 1
     assert "question is empty" in capsys.readouterr().err
+
+
+def test_structured_refusal_output() -> None:
+    refusal = {
+        "found": ["max_retries is mentioned"],
+        "missing": ["its default value"],
+        "check_manually": ["a.md", "other.md"],
+    }
+    result = Answer(
+        "I don't know based on the provided documents.",
+        [],
+        SOURCES,
+        0.55,
+        "insufficient_context",
+        [],
+        {"retrieval": 0.55},
+        refusal,
+    )
+
+    assert format_answer(result) == (
+        "I don't know based on the provided documents.\n"
+        "\n"
+        "Found:\n"
+        "- max_retries is mentioned\n"
+        "Missing:\n"
+        "- its default value\n"
+        "Check manually:\n"
+        "- a.md › Config > Timeouts\n"
+        "- other.md\n"
+        "\n"
+        "confidence: 0.55"
+    )
+
+
+def test_gate_refusal_output_has_only_places_to_check() -> None:
+    refusal = {"found": [], "missing": [], "check_manually": ["a.md", "b.pdf"]}
+    result = Answer("No.", [], SOURCES[:2], 0.1, "insufficient_context", [], {}, refusal)
+
+    assert format_answer(result) == (
+        "No.\n\nCheck manually:\n- a.md › Config > Timeouts\n- b.pdf (p. 3)\n\nconfidence: 0.10"
+    )
