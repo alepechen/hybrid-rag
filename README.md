@@ -162,7 +162,7 @@ The reranker runs on the CPU in float64. On the arm64 Mac used for development (
 
 1. **Gate:** if confidence is below `reranker.min_confidence`, or nothing is retrieved, the LLM isn't called. The reply is `I don't know based on the provided documents.` with up to 3 places to check.
 2. **Prompt:** the retrieved chunks are numbered from `[1]`, each labelled with its file and section or page. The system prompt tells the model to use only these blocks, cite them, copy identifiers exactly and answer in at most 6 sentences.
-3. **LLM call:** one request to `gemini-3.8-flash` at temperature 0 with `reasoning_effort: none`. Connection, rate-limit and server errors are retried once. Other API errors aren't retried.
+3. **LLM call:** one request to `gemini-3.8-flash` at temperature 0 with `reasoning_effort: none`. Connection, rate-limit and server errors are retried up to 3 times, after 1, 2 and 4 seconds. Other API errors aren't retried.
 4. **Status:** a reply starting with `I don't know` is marked `insufficient_context`; any other reply is `answered`.
 5. **Output:** the answer, the sources and the confidence. When the LLM is called, every chunk sent to it is listed, whether or not the answer cites it.
 

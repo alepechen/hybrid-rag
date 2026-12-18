@@ -37,6 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--retrieve-only", action="store_true", help="show the retrieved chunks; no LLM call"
     )
     ask.add_argument("--debug", action="store_true", help="show retrieval details")
+    ask.add_argument(
+        "--verify",
+        action="store_true",
+        help="have the judge model check each citation; unsupported ones become warnings",
+    )
 
     evaluate = commands.add_parser("eval", help="run the evaluation")
     evaluate.add_argument(
@@ -46,6 +51,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument(
         "--retrieval-only", action="store_true", help="skip the end-to-end pass (no LLM calls)"
+    )
+    evaluate.add_argument(
+        "--suite", choices=["golden"], help="run the golden set with the judge (many LLM calls)"
+    )
+    evaluate.add_argument("--strategy", choices=STRATEGIES, help="chunking strategy for --suite")
+    evaluate.add_argument("--mode", choices=MODES, help="retrieval mode for --suite")
+    evaluate.add_argument(
+        "--label", action="store_true", help="score generated answers by hand, to check the judge"
+    )
+    evaluate.add_argument(
+        "--judge-agreement",
+        action="store_true",
+        help="compare the judge's correctness scores with the labels from --label",
     )
     return parser
 
@@ -188,9 +206,12 @@ def _place(result: ScoredChunk) -> str:
     return line
 
 
-def _ask(config: Config, question: str, retrieve_only: bool, debug: bool) -> int:
+def _ask(
+    config: Config, question: str, retrieve_only: bool, debug: bool, verify: bool = False
+) -> int:
     import openai
 
+    from rag.eval.judge import Judge, JudgeError, verify_citations
     from rag.generate.answer import answer
     from rag.generate.llm import LLM, LLMError
     from rag.ingest.index import CollectionNotFoundError
@@ -206,6 +227,8 @@ def _ask(config: Config, question: str, retrieve_only: bool, debug: bool) -> int
                 _print_trace_url(debug)
             else:
                 result = answer(question, config, retriever, LLM.from_config(config))
+                if verify:
+                    verify_citations(result, Judge.from_config(config))
                 if debug and result.sources:
                     print(format_debug_table(result.sources), end="\n\n")
                 print(format_answer(result))
@@ -215,6 +238,7 @@ def _ask(config: Config, question: str, retrieve_only: bool, debug: bool) -> int
         ConfigError,
         CollectionNotFoundError,
         LLMError,
+        JudgeError,
         openai.OpenAIError,
         OSError,
         RuntimeError,
@@ -295,6 +319,85 @@ def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
     return 0
 
 
+def _eval_golden(config: Config, args: argparse.Namespace) -> int:
+    """`rag eval --suite golden | --label | --judge-agreement`, on `eval/golden.yaml`."""
+    import openai
+
+    from rag.eval.judge import Judge, JudgeError
+    from rag.eval.labels import (
+        MIN_EXACT_AGREEMENT,
+        collect_labels,
+        judge_agreement,
+        load_labels,
+        pick_for_labelling,
+    )
+    from rag.eval.questions import golden_problems, load_questions
+    from rag.eval.suite import RecordingRetriever, render_suite, run_suite, write_suite
+    from rag.generate.answer import answer
+    from rag.generate.llm import LLM, LLMError
+    from rag.ingest.index import CollectionNotFoundError
+    from rag.retrieve.pipeline import Retriever
+
+    eval_dir = config.paths.docs_dir.parent.parent / "eval"
+    golden, labels_path = eval_dir / "golden.yaml", eval_dir / "human_labels.yaml"
+    problems = golden_problems(golden, eval_dir / "questions.yaml", config.paths.docs_dir)
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems:
+        return 1
+    questions = load_questions(golden, golden=True)
+    started = datetime.now()
+
+    def progress(message: str) -> None:
+        print(f"  {message}", file=sys.stderr)
+
+    try:
+        if args.judge_agreement:
+            labels = load_labels(labels_path)
+            if not labels:
+                print(f"error: no labels in {labels_path}; run `rag eval --label`", file=sys.stderr)
+                return 1
+            exact, count = judge_agreement(labels, questions, Judge.from_config(config))
+            print(f"The judge matches your score on {exact:.0%} of {count} answers.")
+            if exact < MIN_EXACT_AGREEMENT:
+                print(f"Below {MIN_EXACT_AGREEMENT:.0%}: don't report judge scores yet.")
+            return 0
+        with Retriever(config) as retriever:
+            recorder = RecordingRetriever(retriever)
+            llm = LLM.from_config(config)
+            if args.label:
+                chosen = pick_for_labelling(questions)
+                added = collect_labels(
+                    labels_path,
+                    chosen,
+                    lambda question: answer(question, config, recorder, llm).text,
+                )
+                print(f"Saved {added} new label(s) to {labels_path}")
+                return 0
+            tracing.set_run("eval", session_id=started.strftime("%Y%m%d-%H%M%S"))
+            rows = run_suite(
+                questions,
+                recorder,
+                lambda question: answer(question, config, recorder, llm),
+                Judge.from_config(config),
+                progress,
+            )
+    except (
+        ConfigError,
+        CollectionNotFoundError,
+        LLMError,
+        JudgeError,
+        openai.OpenAIError,
+        OSError,
+        RuntimeError,
+    ) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(render_suite(rows, config))
+    print(f"Saved {write_suite(eval_dir / 'results', rows, config, now=started)}", file=sys.stderr)
+    return 0
+
+
 def _print_retrieval(config: Config, retriever: "Retriever", question: str, debug: bool) -> None:
     mode, strategy = config.retrieval.mode, config.chunking.strategy
     result = retriever.retrieve(question, mode, strategy)
@@ -328,7 +431,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "ingest":
             return _ingest(config, reset=args.reset)
         if args.command == "ask":
-            return _ask(config, args.question, retrieve_only=args.retrieve_only, debug=args.debug)
+            return _ask(
+                config,
+                args.question,
+                retrieve_only=args.retrieve_only,
+                debug=args.debug,
+                verify=args.verify,
+            )
+        if args.command == "eval" and (args.suite or args.label or args.judge_agreement):
+            return _eval_golden(config, args)
         if args.command == "eval":
             return _eval(config, validate_only=args.validate, retrieval_only=args.retrieval_only)
     finally:

@@ -11,7 +11,7 @@ from rag.ingest.embed import RETRYABLE_ERRORS, retry_delay
 
 logger = logging.getLogger(__name__)
 
-MAX_RETRIES = 1
+MAX_RETRIES = 3
 
 
 class LLMError(Exception):
@@ -47,7 +47,7 @@ class LLM:
     def complete(self, system: str, user: str) -> str:
         """Return the model's reply, without surrounding whitespace.
 
-        A temporary error (connection, rate limit or server) is retried once. Others,
+        A temporary error (connection, rate limit or server) is retried up to 3 times. Others,
         such as a bad API key, fail at once, because a retry cannot fix them.
         """
         if self._client is None:

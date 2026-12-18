@@ -70,7 +70,7 @@ def test_sends_both_messages_with_the_configured_settings(config_path: Path) -> 
             ],
             "temperature": settings.temperature,
             "max_tokens": settings.max_tokens,
-            "reasoning_effort": "none",
+            "reasoning_effort": "low",
         }
     ]
 
@@ -83,13 +83,13 @@ def test_a_temporary_error_is_retried_once(config_path: Path) -> None:
     assert (len(client.calls), delays) == (2, [1.0])
 
 
-def test_a_second_failure_is_raised(config_path: Path) -> None:
-    client = FakeClient(connection_error(), connection_error(), reply())
+def test_failures_are_raised_after_the_retries_run_out(config_path: Path) -> None:
+    client = FakeClient(*[connection_error() for _ in range(4)], reply())
 
     with pytest.raises(openai.APIConnectionError):
         make_llm(config_path, client).complete("s", "u")
 
-    assert len(client.calls) == 2
+    assert len(client.calls) == 4
 
 
 def test_a_permanent_error_is_not_retried(config_path: Path) -> None:

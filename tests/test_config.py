@@ -158,7 +158,7 @@ def test_cli_reports_missing_config(config_path: Path, capsys: pytest.CaptureFix
 
 def test_reasoning_effort_must_be_a_known_level(config_path: Path) -> None:
     config_path.write_text(
-        config_path.read_text().replace("reasoning_effort: none", "reasoning_effort: minimal")
+        config_path.read_text().replace("reasoning_effort: low", "reasoning_effort: minimal")
     )
     with pytest.raises(ConfigError, match="reasoning_effort"):
         load_config(config_path)

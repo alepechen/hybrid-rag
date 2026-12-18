@@ -122,3 +122,18 @@ def check_citations(text: str, source_count: int) -> CitationCheck:
     elif uncited := uncited_sentences(text):
         warnings.append(f"{len(uncited)} sentence(s) state something without a citation")
     return CitationCheck(text, citations, warnings)
+
+
+def cited_sentences(text: str) -> list[tuple[str, list[int]]]:
+    """Each sentence that carries a citation, without the citation marks, and its numbers.
+
+    Numbers are sorted and without repeats. Call it on text whose out-of-range citations
+    are already removed.
+    """
+    found = []
+    for sentence in _sentences(text):
+        numbers = sorted(set(parse_citations(sentence)))
+        if numbers:
+            plain = re.sub(r"\s+", " ", _rewrite(sentence, lambda match: "")).strip()
+            found.append((plain, numbers))
+    return found

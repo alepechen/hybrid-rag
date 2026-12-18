@@ -12,12 +12,10 @@
 #   multi_hop:  the answer needs 2+ evidence items from at least 2 different files.
 #   ambiguous:  has evidence, and more than one reasonable reading.
 #
-# Still to write by hand (the agent drafted only lookup and keyword questions):
-#   multi_hop ~8, unanswerable ~6 more (near misses that sound in scope), ambiguous ~5.
-#   Add them below with the next ids (q35, ...) and give each a split, so that each type
-#   with 5 or more questions has both dev and test.
+# The agent drafted q16-q53 (lookup, keyword, multi_hop, unanswerable, ambiguous). Add more with
+# the next ids (q54, ...). Each type with 5 or more questions needs both dev and test.
 #
-# Drafted questions q16-q34 need a read-through: check each question and its reference answer.
+# Drafted questions q16-q53 need a read-through: check each question and its reference answer.
 #
 # - id: q35
 #   type: multi_hop
@@ -333,3 +331,185 @@
       contains: "declare a `response_class=StreamingResponse` in your"
   reference_answer: "StreamingResponse: with response_class=StreamingResponse you can use yield to send each chunk of data."
   split: dev
+
+# multi_hop: the answer needs two files
+- id: q35
+  type: multi_hop
+  question: "I want to return 201 for newly created items but still have my response_model filter the data. Should I return a JSONResponse?"
+  evidence:
+    - source: response-directly.md
+      contains: "not validated, converted (serialized), or documented automatically"
+    - source: response-change-status-code.md
+      contains: "still be used to filter and convert"
+  reference_answer: "No. A Response returned directly is not validated, converted or documented, so the response_model would not apply. Declare a Response parameter and set its status_code to 201; the response_model still filters and converts the returned data."
+  split: test
+
+- id: q36
+  type: multi_hop
+  question: "My app is behind a proxy that terminates TLS. Which middleware enforces HTTPS, and what do I have to configure so the app trusts the forwarded headers?"
+  evidence:
+    - source: middleware.md
+      contains: "will be redirected to the secure scheme"
+    - source: behind-a-proxy.md
+      contains: "pass the IP addresses that should be trusted"
+  reference_answer: "HTTPSRedirectMiddleware redirects http and ws requests to https and wss. To trust the proxy's forwarded headers, start the FastAPI CLI with --forwarded-allow-ips and the proxy's IP addresses (or \"*\")."
+  split: test
+
+- id: q37
+  type: multi_hop
+  question: "Can GZipMiddleware compress a streamed file response, and how do I read the file without blocking the event loop?"
+  evidence:
+    - source: middleware.md
+      contains: "will handle both standard and streaming responses"
+    - source: stream-data.md
+      contains: "will run it on a threadpool worker"
+  reference_answer: "Yes, GZipMiddleware handles both standard and streaming responses. To avoid blocking, declare the path operation function with regular def instead of async def, so FastAPI runs it on a threadpool worker."
+  split: dev
+
+- id: q38
+  type: multi_hop
+  question: "I set cookies and headers on a Response parameter. What changes if I return a Response directly instead?"
+  evidence:
+    - source: response-headers.md
+      contains: "extract the headers (also cookies and status code)"
+    - source: response-cookies.md
+      contains: "your data is of the correct type"
+  reference_answer: "With a Response parameter, FastAPI takes the headers, cookies and status code from that temporary response and puts them in the final response, still filtered by any response_model. A Response returned directly is returned as is, so you must make sure the data has the right type and is not data a response_model would have filtered out."
+  split: test
+
+- id: q39
+  type: multi_hop
+  question: "What status code does a RedirectResponse use by default, and how do I make the automatic redirect from /items to /items/ use https behind a proxy?"
+  evidence:
+    - source: custom-response.md
+      contains: "307 status code (Temporary Redirect) by default"
+    - source: behind-a-proxy.md
+      contains: "and the redirection should be to"
+  reference_answer: "RedirectResponse uses 307 (Temporary Redirect) by default. For the /items to /items/ redirect to use the https URL, run the app with the proxy headers trusted, using the CLI option --forwarded-allow-ips."
+  split: test
+
+- id: q40
+  type: multi_hop
+  question: "TrustedHostMiddleware rejects requests behind my proxy. What status does it return, and how does the proxy pass on the original host?"
+  evidence:
+    - source: middleware.md
+      contains: "If an incoming request does not validate correctly"
+    - source: behind-a-proxy.md
+      contains: "Proxy adds forwarded headers"
+  reference_answer: "It sends a 400 response when the Host header is not valid. The proxy passes the original host in the X-Forwarded-Host header, which the app reads when started with --forwarded-allow-ips."
+  split: test
+
+- id: q41
+  type: multi_hop
+  question: "Which headers does a FileResponse set by itself, and how do I let a browser client see my own custom headers?"
+  evidence:
+    - source: custom-response.md
+      contains: "File responses will include appropriate"
+    - source: response-headers.md
+      contains: "need to add them to your CORS configurations"
+  reference_answer: "A FileResponse adds Content-Length, Last-Modified and ETag headers. To make custom headers visible to a client in a browser, add them to the CORS configuration with the expose_headers parameter."
+  split: test
+
+- id: q42
+  type: multi_hop
+  question: "I run FastAPI 0.100. Can I use dataclasses for my API, and can I use Depends(scope=\"function\")?"
+  evidence:
+    - source: dataclasses.md
+      contains: "This is available since FastAPI version"
+    - source: advanced-dependencies.md
+      contains: "In version 0.121.0, FastAPI added support for"
+  reference_answer: "Dataclasses, yes: they are available since 0.67.0. Depends(scope=\"function\") no: support was added in 0.121.0."
+  split: dev
+
+# unanswerable: near misses that sound in scope
+- id: q43
+  type: unanswerable
+  question: "How do I limit how many requests per second a client can send to my FastAPI app?"
+  reference_answer: "The documents don't cover rate limiting. The system should refuse."
+  split: dev
+
+- id: q44
+  type: unanswerable
+  question: "How do I compress responses with Brotli instead of GZip?"
+  reference_answer: "The documents cover only GZipMiddleware. The system should refuse."
+  split: test
+
+- id: q45
+  type: unanswerable
+  question: "How do I set the SameSite attribute on a response cookie?"
+  reference_answer: "The documents show how to set cookies but don't cover SameSite. The system should refuse."
+  split: test
+
+- id: q46
+  type: unanswerable
+  question: "How do I set the trace sampling ratio for FastAPI's OpenTelemetry integration?"
+  reference_answer: "The documents don't say how to configure sampling. The system should refuse."
+  split: test
+
+- id: q47
+  type: unanswerable
+  question: "Which origins should I list in allow_origins for CORSMiddleware?"
+  reference_answer: "The documents only link to CORS elsewhere and don't cover allow_origins. The system should refuse."
+  split: test
+
+- id: q48
+  type: unanswerable
+  question: "How do I cap the total upload size for each user per day?"
+  reference_answer: "The documents cover per-request body limits, not per-user quotas. The system should refuse."
+  split: test
+
+# ambiguous: more than one reasonable reading
+- id: q49
+  type: ambiguous
+  question: "How do I set a limit?"
+  evidence:
+    - source: request-body-limits.md
+      contains: "in bytes when you create your"
+    - source: advanced-dependencies.md
+      contains: "Limit dependency concurrency"
+  reference_answer: "Ambiguous. It could mean a request body size limit (max_body_size), form limits (max_fields, max_files, max_part_size) or a dependency concurrency limit. A good answer names these readings or asks which is meant."
+  split: test
+
+- id: q50
+  type: ambiguous
+  question: "How do I change the status code?"
+  evidence:
+    - source: response-change-status-code.md
+      contains: "you need to return a different status code"
+    - source: additional-status-codes.md
+      contains: "you can do that by returning a"
+  reference_answer: "Ambiguous. It could mean changing the default or one response's status code with a Response parameter, or returning extra status codes by returning a Response such as JSONResponse directly. A good answer covers both or asks which is meant."
+  split: test
+
+- id: q51
+  type: ambiguous
+  question: "How do I add a header?"
+  evidence:
+    - source: response-headers.md
+      contains: "You can declare a parameter of type"
+    - source: response-headers.md
+      contains: "need to add them to your CORS configurations"
+  reference_answer: "Ambiguous. It could mean setting a response header (with a Response parameter or a Response returned directly) or exposing custom headers to browser clients through CORS expose_headers. A good answer covers these or asks."
+  split: test
+
+- id: q52
+  type: ambiguous
+  question: "How do I turn off telemetry?"
+  evidence:
+    - source: opentelemetry.md
+      contains: "Record HTTP request and WebSocket connection spans"
+    - source: opentelemetry.md
+      contains: "to avoid duplicate telemetry"
+  reference_answer: "Ambiguous. It could mean turning off one kind (tracing, metrics, logs or operation_spans in the telemetry dictionary) or turning off automatic exporter setup (auto_configure or FASTAPI_OTEL_AUTO_CONFIGURE). A good answer lists these or asks."
+  split: dev
+
+- id: q53
+  type: ambiguous
+  question: "How do I serve my app under a different path?"
+  evidence:
+    - source: behind-a-proxy.md
+      contains: "Proxy with a stripped path prefix"
+    - source: behind-a-proxy.md
+      contains: "Mounting a sub-application"
+  reference_answer: "Ambiguous. It could mean running behind a proxy that strips a path prefix (set root_path) or mounting a sub-application at a path. A good answer covers both or asks which is meant."
+  split: test

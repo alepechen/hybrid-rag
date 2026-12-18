@@ -27,6 +27,7 @@ from rag.models import ScoredChunk
 logger = logging.getLogger(__name__)
 
 TAGS = ("cli", "eval", "api")
+CHAT_TIMEOUT_SECONDS = 60.0
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -180,6 +181,8 @@ def get_llm_client(max_retries: int = 0, api_key: str | None = None) -> openai.O
         "api_key": api_key,
         "base_url": API_BASE_URL,
         "max_retries": max_retries,
+        # The library's default is 10 minutes. A stalled call should fail and be retried.
+        "timeout": CHAT_TIMEOUT_SECONDS,
     }
     if _state.enabled:
         from langfuse.openai import OpenAI as TracedOpenAI

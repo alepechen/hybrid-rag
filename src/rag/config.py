@@ -87,6 +87,13 @@ class GenerationConfig:
 
 
 @dataclass(frozen=True)
+class JudgeConfig:
+    model: str
+    max_tokens: int
+    reasoning_effort: str
+
+
+@dataclass(frozen=True)
 class TracingConfig:
     enabled: str | bool  # "auto" (on when both Langfuse keys are set), true or false
     chunk_text_chars: int
@@ -102,6 +109,7 @@ class Config:
     reranker: RerankerConfig
     confidence: ConfidenceConfig
     generation: GenerationConfig
+    judge: JudgeConfig
     tracing: TracingConfig
     # Kept out of repr and `to_dict` so the secrets are never printed.
     api_key: str | None = field(default=None, repr=False)
@@ -162,6 +170,8 @@ def _validate(config: Config) -> None:
         raise ConfigError(f"retrieval.mode must be one of {MODES}")
     if config.generation.reasoning_effort not in REASONING_EFFORTS:
         raise ConfigError(f"generation.reasoning_effort must be one of {REASONING_EFFORTS}")
+    if config.judge.reasoning_effort not in REASONING_EFFORTS:
+        raise ConfigError(f"judge.reasoning_effort must be one of {REASONING_EFFORTS}")
     if config.tracing.chunk_text_chars < 0:
         raise ConfigError("tracing.chunk_text_chars must be >= 0")
     if not 0 <= config.chunking.chunk_overlap < config.chunking.chunk_size:
