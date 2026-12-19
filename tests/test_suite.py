@@ -190,3 +190,40 @@ def test_suite_records_stage_and_llm_timings() -> None:
     assert timing_summary([row])["embed"]["p50_ms"] == pytest.approx(100.0)
     table = render_timings([row], questions_cached=False)
     assert "LLM calls retried: 1 of 1" in table and "question cache" not in table
+
+
+def test_an_api_timeout_fails_one_question_not_the_run() -> None:
+    import httpx
+    import openai
+
+    recorder = RecordingRetriever(FakeRetriever())
+
+    def answer_fn(text: str) -> Answer:
+        if text == "question q1":
+            raise openai.APITimeoutError(request=httpx.Request("POST", "https://test.invalid"))
+        result = recorder.retrieve(text, "hybrid", "headers")
+        return Answer("It is 30 [1].", [1], result.chunks, 0.9, "answered", [])
+
+    questions = [question("q1", "lookup"), question("q2", "lookup")]
+    rows = run_suite(questions, recorder, answer_fn, ScriptedJudge([2]))
+    assert rows[0].refused is None and "timed out" in (rows[0].error or "")
+    assert rows[1].correctness == 2
+    assert summarize_rows(rows)["failed"] == 1
+
+
+def test_confidence_gap_compares_composite_with_retrieval_alone() -> None:
+    from rag.eval.suite import render_gaps
+
+    def answered(id: str, correctness: int, composite: float, retrieval: float) -> SuiteRow:
+        parts = {"composite": composite, "retrieval": retrieval}
+        return SuiteRow(id, "lookup", True, False, correctness=correctness, breakdown=parts)
+
+    rows = [
+        answered("a", 2, 0.9, 0.8),
+        answered("b", 2, 0.7, 0.8),
+        answered("c", 1, 0.4, 0.8),
+        SuiteRow("refused", "lookup", True, True, correctness=0, breakdown={"retrieval": 0.1}),
+    ]
+    # Composite: 0.8 - 0.4. Retrieval alone doesn't tell them apart: 0.8 - 0.8.
+    assert "(2 and 1): composite 0.400, retrieval alone 0.000" in render_gaps(rows)
+    assert render_gaps(rows[:2]) == ""  # nothing incorrect to compare with

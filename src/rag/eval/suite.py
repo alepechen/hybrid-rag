@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import openai
+
 from rag import tracing
 from rag.config import Config
 from rag.eval.judge import Judge, JudgeError, check_each_citation
@@ -42,6 +44,8 @@ class SuiteRow:
     citations_total: int = 0
     error: str | None = None
     retrieval_only: bool = False
+    # The answer's confidence parts and composite; empty for a refusal or a failed question.
+    breakdown: dict[str, float] = field(default_factory=dict)
     timings: dict[str, float] = field(default_factory=dict)  # seconds per stage
     llm_attempts: int | None = None  # requests the answer call sent, if it called the LLM
 
@@ -101,6 +105,9 @@ def run_suite(
 ) -> list[SuiteRow]:
     """Answer and judge every question. A failed LLM or judge call is recorded, not raised.
 
+    That includes API errors such as a timeout that persists after the retry, so one slow
+    call doesn't end a long run.
+
     `answer_fn` must retrieve through `recorder`, so that `recorder.last` is this question's
     retrieval. If it answers through `llm`, the LLM call's time and attempts are recorded.
     """
@@ -114,19 +121,20 @@ def run_suite(
         with tracing.question_context(q.id):
             try:
                 result = answer_fn(q.question)
-            except LLMError as error:
+            except (LLMError, openai.OpenAIError) as error:
                 row = SuiteRow(q.id, q.type, answerable, None, error=str(error))
                 _record_timings(row, recorder, llm)
                 rows.append(row)
                 continue
             row = SuiteRow(q.id, q.type, answerable, result.status == "insufficient_context")
+            row.breakdown = dict(result.confidence_breakdown)
             _record_timings(row, recorder, llm)
             if answerable and recorder.last is not None:
                 score = score_question(q, recorder.last.chunks)
                 row.hit, row.rr = score.hit, score.rr
             try:
                 _judge_row(row, q, result, judge)
-            except (LLMError, JudgeError) as error:
+            except (LLMError, JudgeError, openai.OpenAIError) as error:
                 row.error = str(error)
         rows.append(row)
     return rows
@@ -232,6 +240,30 @@ def render_suite(rows: Sequence[SuiteRow], config: Config, split: str | None = N
     if failed := [r.id for r in rows if (r.refused is None and not r.retrieval_only) or r.error]:
         out += ["", f"Failed or only partly judged (left out of some averages): {failed}"]
     return "\n".join(out) + "\n"
+
+
+def render_gaps(rows: Sequence[SuiteRow]) -> str:
+    """Mean confidence of correct answers minus incorrect ones: the composite and retrieval alone.
+
+    Correct means the judge scored 2. Only answered, judged rows count. Empty text if there
+    are no correct or no incorrect answers to compare.
+    """
+    answers = [r for r in rows if r.refused is False and r.correctness is not None]
+    answers = [r for r in answers if "composite" in r.breakdown and "retrieval" in r.breakdown]
+    right = [r for r in answers if r.correctness == 2]
+    wrong = [r for r in answers if r.correctness != 2]
+    if not right or not wrong:
+        return ""
+
+    def gap(part: str) -> float:
+        return sum(r.breakdown[part] for r in right) / len(right) - sum(
+            r.breakdown[part] for r in wrong
+        ) / len(wrong)
+
+    return (
+        f"Confidence gap, correct minus incorrect answers ({len(right)} and {len(wrong)}): "
+        f"composite {gap('composite'):.3f}, retrieval alone {gap('retrieval'):.3f}\n"
+    )
 
 
 def percentile(values: Sequence[float], p: float) -> float:

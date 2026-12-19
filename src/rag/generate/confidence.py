@@ -79,8 +79,17 @@ def score_answer(
     if retrieval is not None:
         scores = {"retrieval": retrieval, **scores}
         weights["retrieval"] = config.weight_retrieval
-    total = sum(weights.values())
-    if total == 0:  # only possible without retrieval, when its weight was the only one
-        weights, total = dict.fromkeys(weights, 1.0), float(len(weights))
-    scores["composite"] = sum(weights[name] * scores[name] for name in weights) / total
+    scores["composite"] = combine(scores, weights)
     return scores
+
+
+def combine(scores: dict[str, float], weights: dict[str, float]) -> float:
+    """The weighted average of `scores`, using the weights of the names in `weights`.
+
+    Weights are relative. If they are all 0 (only possible when retrieval was the one
+    part with weight, and it is missing), the parts count equally.
+    """
+    total = sum(weights.values())
+    if total == 0:
+        weights, total = dict.fromkeys(weights, 1.0), float(len(weights))
+    return sum(weights[name] * scores[name] for name in weights) / total

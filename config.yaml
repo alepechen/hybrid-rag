@@ -44,7 +44,7 @@ generation:
 judge: # scores answers in evals and `rag ask --verify`; always temperature 0
   model: gemini-3.5-flash-lite # a different model from generation.model, to reduce self-preference
   max_tokens: 1500 # faithfulness lists every claim, so it needs more room than an answer
-  reasoning_effort: low # none | low | medium | high
+  reasoning_effort: none # none | low | medium | high
 tracing:
   enabled: auto # auto = on when both Langfuse keys are set | true | false
   chunk_text_chars: 300 # how much of each chunk's text to send; 0 = ids and sources only

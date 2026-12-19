@@ -362,7 +362,7 @@ def _golden_action_problem(args: argparse.Namespace) -> str | None:
         return "choose one of --suite, --label, --judge-agreement, --sweep, --diagnose"
     if (args.sweep or args.diagnose) and args.split == "test":
         return "--sweep and --diagnose use only the dev split"
-    if args.split and not (args.suite or args.sweep or args.diagnose):
+    if args.split and not (args.suite or args.sweep or args.diagnose):  # dev tools use dev only
         return "--split works with --suite (and dev with --sweep or --diagnose)"
     if args.retrieval_only and (args.label or args.judge_agreement):
         return "--retrieval-only doesn't apply to --label or --judge-agreement"
@@ -385,6 +385,7 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
     from rag.eval.suite import (
         RecordingRetriever,
         TimedLLM,
+        render_gaps,
         render_suite,
         render_timings,
         run_retrieval_suite,
@@ -479,6 +480,7 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(render_suite(rows, config, split))
+    print(render_gaps(rows))
     print(render_timings(rows, questions_cached=False))
     saved = write_suite(eval_dir / "results", rows, config, now=started, split=split)
     print(f"Saved {saved}", file=sys.stderr)
