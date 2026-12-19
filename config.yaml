@@ -13,6 +13,7 @@ dedup:
 embedding:
   model: gemini-embedding-001
   batch_size: 100
+  request_timeout: 60 # seconds to wait for one embedding request before retrying
 retrieval:
   mode: hybrid # hybrid | dense | sparse
   k_dense: 10
@@ -23,8 +24,10 @@ retrieval:
   use_reranker: true
   rerank_candidates: 20
   final_k: 5
+  max_per_section: 0 # at most this many final chunks per file section (or PDF page); 0 = off
 reranker:
   model: cross-encoder/ms-marco-MiniLM-L-6-v2
+  revision: 233902d25c440f23af6f7d6e94d2946bac0bee0a # Hub commit; pinned so scores can't drift
   min_confidence: 0.30 # sigmoid of top score; tune in Task 4
   fallback_sources: 3 # places to check, listed when the gate refuses
 confidence: # the answer's composite score; the gate still uses retrieval alone
@@ -37,6 +40,7 @@ generation:
   temperature: 0
   max_tokens: 600
   reasoning_effort: low # none | low | medium | high; thinking tokens would eat max_tokens
+  request_timeout: 60 # seconds to wait for one LLM request (also the judge's) before retrying
 judge: # scores answers in evals and `rag ask --verify`; always temperature 0
   model: gemini-3.5-flash-lite # a different model from generation.model, to reduce self-preference
   max_tokens: 1500 # faithfulness lists every claim, so it needs more room than an answer

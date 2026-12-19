@@ -62,7 +62,7 @@ class EndToEndRow:
     type: str
     answerable: bool
     status: str | None  # None if the LLM call failed
-    confidence: float
+    confidence: float | None  # retrieval confidence; None with the reranker off
     cited: bool
     error: str | None = None
     warnings: list[str] = field(default_factory=list)
@@ -97,7 +97,7 @@ def run_end_to_end(
                 answerable=bool(q.evidence),
                 status=result.status,
                 # The gate uses retrieval confidence, so that is what the threshold is tuned on.
-                confidence=result.confidence_breakdown.get("retrieval", result.confidence),
+                confidence=result.confidence_breakdown.get("retrieval"),
                 cited=bool(CITATION.search(result.text)),
                 warnings=list(result.warnings),
                 composite=result.confidence_breakdown.get("composite"),
@@ -139,8 +139,10 @@ def end_to_end_summary(rows: Sequence[EndToEndRow]) -> dict:
         "answered_without_citation": sum(not r.cited for r in answered),
         "citation_warnings": sum(bool(r.warnings) for r in done),
         "failed": [r.id for r in rows if r.status is None],
+        # With the reranker off there is no confidence, so nothing to suggest.
         "suggested_min_confidence": suggest_threshold(
-            [r.confidence for r in answerable], [r.confidence for r in unanswerable]
+            [r.confidence for r in answerable if r.confidence is not None],
+            [r.confidence for r in unanswerable if r.confidence is not None],
         ),
     }
 
@@ -211,9 +213,10 @@ def render_markdown(
             "| id | type | status | confidence | composite | cited | citation warnings |",
             "|---|---|---|---|---|---|---|",
         ]
-        for r in sorted(rows, key=lambda r: (r.answerable, r.confidence)):
+        for r in sorted(rows, key=lambda r: (r.answerable, r.confidence or 0.0)):
+            confidence = "n/a" if r.confidence is None else f"{r.confidence:.2f}"
             out.append(
-                f"| {r.id} | {r.type} | {r.status or 'error'} | {r.confidence:.2f} "
+                f"| {r.id} | {r.type} | {r.status or 'error'} | {confidence} "
                 f"| {'-' if r.composite is None else f'{r.composite:.2f}'} "
                 f"| {'yes' if r.cited else 'no'} | {'; '.join(r.warnings) or '-'} |"
             )

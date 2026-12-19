@@ -27,7 +27,6 @@ from rag.models import ScoredChunk
 logger = logging.getLogger(__name__)
 
 TAGS = ("cli", "eval", "api")
-CHAT_TIMEOUT_SECONDS = 60.0
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -172,17 +171,20 @@ def trace_url() -> str | None:
         return None
 
 
-def get_llm_client(max_retries: int = 0, api_key: str | None = None) -> openai.OpenAI:
+def get_llm_client(
+    max_retries: int = 0, api_key: str | None = None, timeout: float = 60.0
+) -> openai.OpenAI:
     """The chat client: Langfuse's drop-in `openai.OpenAI` when tracing is on, else the plain one.
 
     The drop-in records the model, messages, reply, token counts and latency of every call.
+    `timeout` is in seconds; callers pass `generation.request_timeout`.
     """
     kwargs: dict[str, Any] = {
         "api_key": api_key,
         "base_url": API_BASE_URL,
         "max_retries": max_retries,
         # The library's default is 10 minutes. A stalled call should fail and be retried.
-        "timeout": CHAT_TIMEOUT_SECONDS,
+        "timeout": timeout,
     }
     if _state.enabled:
         from langfuse.openai import OpenAI as TracedOpenAI

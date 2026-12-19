@@ -24,9 +24,11 @@ class FakeEmbedder:
     def __init__(self, vector: list[float]) -> None:
         self.vector = vector
         self.calls: list[list[str]] = []
+        self.cache_flags: list[bool] = []
 
-    def embed(self, texts: list[str]) -> EmbedResult:
+    def embed(self, texts: list[str], cache: bool = True) -> EmbedResult:
         self.calls.append(list(texts))
+        self.cache_flags.append(cache)
         return EmbedResult([self.vector for _ in texts], hits=0, misses=len(texts))
 
 
@@ -98,3 +100,16 @@ def test_open_collection_does_not_create_a_missing_one(client: ClientAPI) -> Non
         open_collection(client, "fixed")
 
     assert client.list_collections() == []
+
+
+@pytest.mark.parametrize("k", [0, -1])
+def test_k_below_one_is_rejected(collection: Collection, k: int) -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        dense_search("q", collection, FakeEmbedder([1.0, 0.0]), k)
+
+
+@pytest.mark.parametrize("cache", [True, False])
+def test_question_caching_is_passed_to_the_embedder(collection: Collection, cache: bool) -> None:
+    embedder = FakeEmbedder([1.0, 0.0])
+    dense_search("q", collection, embedder, 2, cache_question=cache)
+    assert embedder.cache_flags == [cache]

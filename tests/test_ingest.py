@@ -84,16 +84,44 @@ def test_each_strategy_gets_its_own_collection(config_path: Path, corpus: Path) 
     assert (headers.count(), fixed.count()) == (2, 2)
 
 
-def test_reset_removes_records_of_deleted_documents(config_path: Path, corpus: Path) -> None:
+@pytest.mark.parametrize("reset", [False, True])
+def test_rerun_removes_records_of_deleted_documents(
+    config_path: Path, corpus: Path, reset: bool
+) -> None:
     client = FakeEmbeddingClient()
     ingest(config_path, client)
     (corpus / "a.md").unlink()
 
-    _, without_reset = ingest(config_path, client)
-    assert without_reset.count() == 3  # the old records of a.md stay, plus b.md's chunk
+    summary, collection = ingest(config_path, client, reset=reset)
 
-    _, with_reset = ingest(config_path, client, reset=True)
-    assert with_reset.get()["ids"] == ["headers:b.md:0"]
+    assert collection.get()["ids"] == ["headers:b.md:0"]
+    assert summary.stale_records_removed == (0 if reset else 2)
+
+
+def test_rerun_removes_chunks_that_became_duplicates(config_path: Path, corpus: Path) -> None:
+    client = FakeEmbeddingClient()
+    (corpus / "a.md").write_text("# B\n\nOnly in A, and longer.")
+    _, first = ingest(config_path, client)
+    assert sorted(first.get()["ids"]) == ["headers:a.md:0", "headers:b.md:0"]
+    # a.md now starts with the paragraph b.md holds, so b.md's chunk becomes the duplicate.
+    (corpus / "a.md").write_text("# A\n\nShared paragraph.\n\n# B\n\nOnly in A, and longer.")
+
+    summary, collection = ingest(config_path, client)
+
+    assert sorted(collection.get()["ids"]) == ["headers:a.md:0", "headers:a.md:1"]
+    assert summary.stale_records_removed == 1
+
+
+def test_empty_docs_dir_leaves_the_index_unchanged(config_path: Path, corpus: Path) -> None:
+    ingest(config_path, FakeEmbeddingClient())
+    for path in corpus.glob("*.md"):
+        path.unlink()
+
+    with pytest.raises(FileNotFoundError, match="no loadable"):
+        ingest(config_path, FakeEmbeddingClient(), reset=True)
+
+    config = load_config(config_path)
+    assert create_collection(open_client(config.paths.chroma_dir), "headers").count() == 2
 
 
 def test_failed_embedding_does_not_wipe_the_collection(config_path: Path, corpus: Path) -> None:
@@ -129,6 +157,23 @@ def test_cli_prints_summary(
         "cache misses:            2",
     ]:
         assert line in out
+
+
+def test_cli_reports_a_malformed_api_reply_without_a_traceback(
+    config_path: Path,
+    corpus: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class ShortReplyClient(FakeEmbeddingClient):
+        def create(self, model: str, input: list[str]):
+            return SimpleNamespace(data=[])
+
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: ShortReplyClient())
+    monkeypatch.setenv("GEMINI_KEY", "test-key")
+
+    assert main(["ingest"]) == 1
+    assert "error: asked for 2 embeddings, the API returned 0" in capsys.readouterr().err
 
 
 def test_cli_without_key_gives_clear_error(

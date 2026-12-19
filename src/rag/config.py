@@ -48,6 +48,7 @@ class DedupConfig:
 class EmbeddingConfig:
     model: str
     batch_size: int
+    request_timeout: float
 
 
 @dataclass(frozen=True)
@@ -61,11 +62,13 @@ class RetrievalConfig:
     use_reranker: bool
     rerank_candidates: int
     final_k: int
+    max_per_section: int  # 0 = off
 
 
 @dataclass(frozen=True)
 class RerankerConfig:
     model: str
+    revision: str
     min_confidence: float
     fallback_sources: int
 
@@ -84,6 +87,7 @@ class GenerationConfig:
     temperature: float
     max_tokens: int
     reasoning_effort: str
+    request_timeout: float  # seconds; the judge uses the same value
 
 
 @dataclass(frozen=True)
@@ -190,6 +194,32 @@ def _validate(config: Config) -> None:
         raise ConfigError("confidence weights must be >= 0, and not all 0")
     if not 0 < confidence.min_term_overlap <= 1:
         raise ConfigError("confidence.min_term_overlap must be above 0 and at most 1")
+    retrieval = config.retrieval
+    for name in ("k_dense", "k_sparse", "rerank_candidates", "final_k"):
+        if getattr(retrieval, name) < 1:
+            raise ConfigError(f"retrieval.{name} must be at least 1")
+    if retrieval.final_k > retrieval.rerank_candidates:
+        raise ConfigError("retrieval.final_k must not be larger than rerank_candidates")
+    if retrieval.max_per_section < 0:
+        raise ConfigError("retrieval.max_per_section must be >= 0 (0 turns the cap off)")
+    if retrieval.rrf_k < 0:
+        raise ConfigError("retrieval.rrf_k must be >= 0")
+    if min(retrieval.weight_dense, retrieval.weight_sparse) < 0:
+        raise ConfigError("retrieval weights must be >= 0")
+    if retrieval.mode == "hybrid" and retrieval.weight_dense + retrieval.weight_sparse == 0:
+        raise ConfigError("retrieval weights must not both be 0 in hybrid mode")
+    if not 0 <= config.reranker.min_confidence <= 1:
+        raise ConfigError("reranker.min_confidence must be between 0 and 1")
+    if config.reranker.fallback_sources < 1:
+        raise ConfigError("reranker.fallback_sources must be at least 1")
+    if not config.reranker.revision.strip():
+        raise ConfigError("reranker.revision must name a model version (a commit hash)")
+    if config.embedding.batch_size < 1:
+        raise ConfigError("embedding.batch_size must be at least 1")
+    if config.generation.request_timeout <= 0:
+        raise ConfigError("generation.request_timeout must be above 0")
+    if config.embedding.request_timeout <= 0:
+        raise ConfigError("embedding.request_timeout must be above 0")
     if not 0 < config.dedup.near_dup_threshold <= 1:
         raise ConfigError("dedup.near_dup_threshold must be above 0 and at most 1")
 

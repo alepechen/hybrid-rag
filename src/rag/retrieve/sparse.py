@@ -68,6 +68,8 @@ class SparseIndex:
         The list may therefore be shorter than `k`, or empty. Scores are raw BM25 values:
         they have no fixed range and are not comparable with dense scores.
         """
+        if k < 1:
+            raise ValueError("k must be at least 1")  # a negative k would drop matches instead
         tracing.record(input={"question": question, "k": k})
         query = tokenize(question)
         if self._bm25 is None or not query:

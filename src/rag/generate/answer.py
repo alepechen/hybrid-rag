@@ -15,6 +15,10 @@ from rag.retrieve.pipeline import Retriever
 REFUSAL = "I don't know based on the provided documents."
 # An older-style reply that starts like this is also the model saying the context has no answer.
 REFUSAL_PREFIX = "I don't know"
+NO_CONFIDENCE_WARNING = (
+    "reranker off: there is no retrieval confidence, so the gate only checked that "
+    "chunks were found"
+)
 
 
 @tracing.observe("answer")
@@ -30,10 +34,14 @@ def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Ans
     coverage and completeness (see `score_answer`). A refusal has neither, and keeps the
     retrieval confidence.
 
+    With reranking off there is no retrieval confidence. The gate then refuses only when
+    nothing was retrieved, the answer carries a warning that says so, the composite leaves
+    retrieval out, and a refusal's `confidence` is 0.
+
     A refusal carries `refusal`: what was found, what is missing and which files to check.
     The gate fills only `check_manually`. The LLM fills all three, as JSON; if its reply is
-    not valid JSON but starts with "I don't know", the refusal is plain and `refusal` is
-    `None`.
+    not valid JSON but starts with "I don't know" (see `is_plain_refusal`), the refusal is
+    plain and `refusal` is `None`.
     """
     with tracing.trace_metadata():
         tracing.record(
@@ -45,44 +53,49 @@ def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Ans
             }
         )
         result = retriever.retrieve(question, config.retrieval.mode, config.chunking.strategy)
-        if not confidence_gate(result.confidence, len(result.chunks), config):
+        retrieval = result.confidence
+        # A refusal's confidence is the retrieval one; 0 when there is none.
+        refusal_confidence = 0.0 if retrieval is None else retrieval
+        breakdown = {} if retrieval is None else {"retrieval": retrieval}
+        warnings = [NO_CONFIDENCE_WARNING] if retrieval is None else []
+        if not confidence_gate(retrieval, len(result.chunks), config):
             places = _closest_places(result.chunks, config.reranker.fallback_sources)
             final = Answer(
                 text=REFUSAL,
                 citations=[],
                 sources=places,
-                confidence=result.confidence,
+                confidence=refusal_confidence,
                 status="insufficient_context",
-                warnings=[],
-                confidence_breakdown={"retrieval": result.confidence},
+                warnings=warnings,
+                confidence_breakdown=breakdown,
                 refusal={"found": [], "missing": [], "check_manually": _file_names(places)},
             )
         else:
             reply = llm.complete(SYSTEM_PROMPT, build_user_message(question, result.chunks))
             refusal = parse_refusal(reply)
-            if refusal is not None or reply.startswith(REFUSAL_PREFIX):
+            if refusal is not None or is_plain_refusal(reply):
                 if refusal is not None:
                     refusal["check_manually"] = _known_files(refusal, result.chunks, config)
                 final = Answer(
                     REFUSAL if refusal is not None else reply,
                     [],
                     result.chunks,
-                    result.confidence,
+                    refusal_confidence,
                     "insufficient_context",
-                    [],
-                    {"retrieval": result.confidence},
+                    warnings,
+                    breakdown,
                     refusal,
                 )
             else:
                 checked = check_citations(reply, len(result.chunks))
-                scores = score_answer(question, checked.text, result.confidence, config.confidence)
+                scores = score_answer(question, checked.text, retrieval, config.confidence)
                 final = Answer(
                     text=checked.text,
                     citations=checked.citations,
                     sources=result.chunks,
                     confidence=scores["composite"],
                     status="answered",
-                    warnings=checked.warnings,
+                    warnings=[*checked.warnings, *warnings],
                     confidence_breakdown=scores,
                 )
         tracing.record(
@@ -100,13 +113,24 @@ def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Ans
         return final
 
 
+def is_plain_refusal(reply: str) -> bool:
+    """Whether the reply starts with "I don't know", in any case and with any apostrophe.
+
+    Models often write the typographic `’` (U+2019) instead of `'`.
+    """
+    normalized = reply.lstrip().replace("’", "'").replace("ʼ", "'").casefold()
+    return normalized.startswith(REFUSAL_PREFIX.casefold())
+
+
 @tracing.observe("confidence_gate")
-def confidence_gate(confidence: float, chunk_count: int, config: Config) -> bool:
+def confidence_gate(confidence: float | None, chunk_count: int, config: Config) -> bool:
     """True if retrieval is strong enough to call the LLM; False means refuse.
 
     Refuses with no chunks at all, or a confidence below `reranker.min_confidence`.
+    A `None` confidence (reranking off) can't be compared, so only the chunk count counts.
     """
-    passed = chunk_count > 0 and confidence >= config.reranker.min_confidence
+    strong = confidence is None or confidence >= config.reranker.min_confidence
+    passed = chunk_count > 0 and strong
     tracing.record(
         input={"confidence": confidence, "min_confidence": config.reranker.min_confidence},
         output={"confidence": confidence, "decision": "answer" if passed else "refuse"},

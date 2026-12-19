@@ -56,11 +56,13 @@ def load_documents(docs_dir: Path) -> LoadResult:
 
     Each document's `source` is its path relative to `docs_dir`. Files are visited in
     sorted order, so repeated runs give the same result. Files of other types, PDFs
-    without text and files that cannot be read are logged and listed as skipped.
+    without text, files that cannot be read and symlinks that point outside `docs_dir`
+    are logged and listed as skipped.
     """
     if not docs_dir.is_dir():
         raise FileNotFoundError(f"docs directory not found: {docs_dir}")
 
+    root = docs_dir.resolve()
     result = LoadResult(documents=[], skipped=[])
     files = sorted(
         (path.relative_to(docs_dir).as_posix(), path)
@@ -68,6 +70,11 @@ def load_documents(docs_dir: Path) -> LoadResult:
         if path.is_file()
     )
     for source, path in files:
+        # Indexed text is shown to users, so never read a file from elsewhere on disk.
+        if not path.resolve().is_relative_to(root):
+            logger.warning("Skipping %s: it links to a file outside %s", source, docs_dir)
+            result.skipped.append(source)
+            continue
         suffix = path.suffix.lower()
         if suffix not in (".md", ".pdf"):
             logger.info("Skipping %s: unsupported file type", source)

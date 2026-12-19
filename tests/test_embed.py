@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,7 +9,7 @@ import openai
 import pytest
 
 from rag.config import ConfigError, load_config
-from rag.ingest.embed import Embedder, retry_delay
+from rag.ingest.embed import Embedder, EmbeddingError, is_retryable, retry_delay, text_key
 
 
 def vector_for(text: str) -> list[float]:
@@ -185,6 +188,113 @@ def test_finished_batches_stay_cached_after_a_failure(tmp_path: Path) -> None:
 
     assert (result.hits, result.misses) == (2, 1)
     assert client.calls[-1][1] == ["ccc"]
+
+
+def status_error(status: int, headers: dict[str, str] | None = None) -> openai.APIStatusError:
+    request = httpx.Request("POST", "https://test.invalid")
+    response = httpx.Response(status, request=request, headers=headers)
+    return openai.APIStatusError("failed", response=response, body=None)
+
+
+@pytest.mark.parametrize(
+    ("error", "retryable"),
+    [
+        (connection_error(), True),
+        (openai.APITimeoutError(request=httpx.Request("POST", "https://test.invalid")), True),
+        (status_error(408), True),
+        (status_error(409), True),
+        (status_error(429), True),
+        (status_error(503), True),
+        (status_error(400), False),
+        (auth_error(), False),
+    ],
+)
+def test_is_retryable(error: Exception, retryable: bool) -> None:
+    assert is_retryable(error) is retryable
+
+
+@pytest.mark.parametrize(
+    ("headers", "attempt", "delay"),
+    [
+        ({"Retry-After": "20"}, 0, 21.0),
+        ({"Retry-After": "0"}, 1, 2.0),  # never shorter than the backoff
+        ({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}, 0, 1.0),  # a date in the past
+        ({"Retry-After": "soon"}, 0, 1.0),  # unreadable, so ignored
+    ],
+)
+def test_retry_delay_follows_the_retry_after_header(
+    headers: dict[str, str], attempt: int, delay: float
+) -> None:
+    assert retry_delay(status_error(429, headers), attempt) == delay
+
+
+def test_retry_after_date_in_the_future() -> None:
+    when = datetime.now(UTC) + timedelta(seconds=30)
+    delay = retry_delay(status_error(429, {"Retry-After": format_datetime(when, usegmt=True)}), 0)
+    assert 29 <= delay <= 31
+
+
+def test_request_timeout_is_retried(tmp_path: Path) -> None:
+    timeout = openai.APITimeoutError(request=httpx.Request("POST", "https://test.invalid"))
+    client = FakeClient([timeout, status_error(408)])
+
+    with make_embedder(tmp_path, client) as embedder:
+        assert embedder.embed(["a"]).vectors == [vector_for("a")]
+
+    assert len(client.calls) == 3
+
+
+class BadReplyClient(FakeClient):
+    def __init__(self, data: list[SimpleNamespace]) -> None:
+        super().__init__()
+        self.data = data
+
+    def create(self, model: str, input: list[str]) -> SimpleNamespace:
+        self.calls.append((model, list(input)))
+        return SimpleNamespace(data=self.data)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [],  # fewer vectors than texts
+        [SimpleNamespace(index=0, embedding=None), SimpleNamespace(index=1, embedding=[1.0])],
+        [SimpleNamespace(index=0, embedding=[1.0]), SimpleNamespace(index=1, embedding=[1.0, 2.0])],
+    ],
+)
+def test_malformed_reply_raises_and_is_not_cached(
+    tmp_path: Path, data: list[SimpleNamespace]
+) -> None:
+    with make_embedder(tmp_path, BadReplyClient(data)) as embedder:
+        with pytest.raises(EmbeddingError):
+            embedder.embed(["a", "bb"])
+        assert embedder._read(text_key("a")) is None
+
+
+def test_embedder_can_be_shared_between_threads(tmp_path: Path) -> None:
+    with make_embedder(tmp_path, FakeClient()) as embedder:
+        embedder.embed(["warm"])  # opened on this thread, used from others below
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda n: embedder.embed([f"text {n}", "warm"]), range(32)))
+
+    assert [result.vectors[0] for result in results] == [vector_for(f"text {n}") for n in range(32)]
+
+
+def test_from_config_sets_a_request_timeout(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_KEY", "test-key")
+    created: dict = {}
+
+    def fake_openai(**kwargs):
+        created.update(kwargs)
+        return FakeClient()
+
+    monkeypatch.setattr("openai.OpenAI", fake_openai)
+    with Embedder.from_config(load_config(config_path)) as embedder:
+        embedder.embed(["a"])
+
+    assert (created["timeout"], created["max_retries"]) == (60.0, 0)
 
 
 def test_from_config_needs_a_key_only_on_a_cache_miss(config_path: Path) -> None:

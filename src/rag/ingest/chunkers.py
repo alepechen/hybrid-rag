@@ -49,6 +49,22 @@ def _header_title(tagged_title: str) -> str:
     return _HEADER_ANCHOR.sub("", _LINE_TAG.sub("", tagged_title))
 
 
+def _tag_line(number: int, line: str) -> str:
+    """One line as `split_sections` passes it to the header splitter: stripped and numbered.
+
+    The splitter strips indentation itself, so it would read `    # comment` in an indented
+    code block as a header. Markdown never treats a line indented by 4 or more columns as
+    a header, so such a line gets a `\\` before its `#`.
+    """
+    stripped = line.strip()
+    if not stripped:
+        return ""
+    expanded = line.expandtabs(4)
+    if stripped.startswith("#") and len(expanded) - len(expanded.lstrip()) >= 4:
+        stripped = "\\" + stripped
+    return f"{stripped} @@{number}@@"
+
+
 def split_sections(markdown: str) -> list[tuple[str | None, str]]:
     """Split Markdown on `#`, `##` and `###` into `(header path, body)` pairs.
 
@@ -61,9 +77,7 @@ def split_sections(markdown: str) -> list[tuple[str | None, str]]:
     with its line number, and the body is then copied from the original text.
     """
     lines = markdown.split("\n")
-    tagged = "\n".join(
-        f"{line.strip()} @@{number}@@" if line.strip() else "" for number, line in enumerate(lines)
-    )
+    tagged = "\n".join(_tag_line(number, line) for number, line in enumerate(lines))
 
     sections = []
     for part in MarkdownHeaderTextSplitter(HEADERS).split_text(tagged):

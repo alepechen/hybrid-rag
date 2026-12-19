@@ -9,8 +9,9 @@ description = "A small hybrid-search RAG: dense + BM25, weighted RRF, reranking,
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "chromadb",
-    "openai",
+    "chromadb>=1.0",  # chromadb.errors.NotFoundError
+    "numpy",  # near-duplicate check; also pulled in by chromadb
+    "openai>=1.0",
     "rank-bm25",
     "sentence-transformers>=6.3",
     "langchain-text-splitters",

@@ -156,6 +156,28 @@ def test_end_to_end_row_uses_retrieval_confidence_for_the_threshold() -> None:
     assert (rows[0].confidence, rows[0].composite) == (0.8, 0.4)
 
 
+def test_end_to_end_without_reranker_has_no_confidence_or_threshold(tmp_path: Path) -> None:
+    breakdown = {"citation_coverage": 1.0, "completeness": 1.0, "composite": 1.0}
+    replies = {
+        "question q1": Answer("It is 30 [1].", [], [], 1.0, "answered", [], breakdown),
+        "question q2": Answer("I don't know.", [], [], 0.0, "insufficient_context", []),
+    }
+    config = load_config(Path("config.yaml"))
+
+    rows = run_end_to_end(
+        config,
+        [q("q1", "lookup", A), q("q2", "unanswerable")],
+        lambda question: replies[question],
+    )
+    _, markdown = write_results(
+        tmp_path, run_matrix(FakeRetriever(), []), rows, config, datetime(2026, 1, 2)
+    )
+
+    assert [r.confidence for r in rows] == [None, None]
+    assert end_to_end_summary(rows)["suggested_min_confidence"] is None
+    assert "| q1 | lookup | answered | n/a | 1.00 |" in markdown
+
+
 def test_failed_llm_call_is_recorded_not_raised() -> None:
     from rag.generate.llm import LLMError
 

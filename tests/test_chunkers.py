@@ -69,6 +69,21 @@ def test_header_section_paths() -> None:
     ]
 
 
+def test_indented_hash_lines_are_not_headers() -> None:
+    markdown = (
+        "# Top\n\nIntro.\n\n"
+        "    # a shell comment in an indented code block\n    pip install x\n\n"
+        "\t# indented with a tab\n\n"
+        "   ## Three spaces is still a header\n\nbody\n"
+    )
+
+    sections = split_sections(markdown)
+
+    assert [path for path, _ in sections] == ["Top", "Top > Three spaces is still a header"]
+    assert "    # a shell comment in an indented code block" in sections[0][1]
+    assert "\t# indented with a tab" in sections[0][1]
+
+
 def test_header_chunks_respect_size_and_split_long_sections() -> None:
     chunks = markdown_chunks("headers")
 

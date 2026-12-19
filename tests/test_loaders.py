@@ -131,6 +131,25 @@ def test_subfolders_sorted_order_and_uppercase_suffix(tmp_path: Path) -> None:
     assert sources == ["a.md", "b.MD", "guide/config.md"]
 
 
+def test_symlinks_outside_the_docs_dir_are_skipped(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    docs, outside = tmp_path / "docs", tmp_path / "outside"
+    docs.mkdir()
+    outside.mkdir()
+    (outside / "secret.md").write_text("secret")
+    (docs / "real.md").write_text("real")
+    (docs / "leak.md").symlink_to(outside / "secret.md")
+    (docs / "alias.md").symlink_to(docs / "real.md")  # inside docs_dir, so allowed
+
+    with caplog.at_level(logging.WARNING):
+        result = load_documents(docs)
+
+    assert [document.source for document in result.documents] == ["alias.md", "real.md"]
+    assert result.skipped == ["leak.md"]
+    assert "leak.md: it links to a file outside" in caplog.text
+
+
 def test_missing_docs_dir_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="docs directory not found"):
         load_documents(tmp_path / "nope")

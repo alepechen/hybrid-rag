@@ -13,7 +13,9 @@ from rag.models import Chunk, ScoredChunk
 from rag.retrieve.pipeline import RetrievalResult
 
 
-def reply(content: str | None = "An answer [1].", finish_reason: str = "stop") -> SimpleNamespace:
+def reply(
+    content: str | None = "An answer [1].", finish_reason: str | None = "stop"
+) -> SimpleNamespace:
     message = SimpleNamespace(content=content)
     return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=finish_reason)])
 
@@ -83,13 +85,13 @@ def test_a_temporary_error_is_retried_once(config_path: Path) -> None:
     assert (len(client.calls), delays) == (2, [1.0])
 
 
-def test_failures_are_raised_after_the_retries_run_out(config_path: Path) -> None:
-    client = FakeClient(*[connection_error() for _ in range(4)], reply())
+def test_failures_are_raised_after_the_single_retry(config_path: Path) -> None:
+    client = FakeClient(*[connection_error() for _ in range(2)], reply())
 
     with pytest.raises(openai.APIConnectionError):
         make_llm(config_path, client).complete("s", "u")
 
-    assert len(client.calls) == 4
+    assert len(client.calls) == 2
 
 
 def test_a_permanent_error_is_not_retried(config_path: Path) -> None:
@@ -144,3 +146,51 @@ def test_missing_api_key_fails_only_when_called(config_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="GEMINI_KEY"):
         llm.complete("s", "u")
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "expected"),
+    [("content_filter", "safety or recitation filter"), ("tool_calls", "tool_calls")],
+)
+def test_a_reply_stopped_early_is_an_error(
+    config_path: Path, caplog: pytest.LogCaptureFixture, finish_reason: str, expected: str
+) -> None:
+    llm = make_llm(config_path, FakeClient(reply("Half of a rec", finish_reason)))
+
+    with caplog.at_level(logging.WARNING, logger="rag"), pytest.raises(LLMError, match=expected):
+        llm.complete("s", "u")
+
+    assert "stopped early" in caplog.text
+
+
+def test_a_reply_without_a_finish_reason_is_accepted(config_path: Path) -> None:
+    llm = make_llm(config_path, FakeClient(reply("An answer [1].", None)))
+
+    assert llm.complete("s", "u") == "An answer [1]."
+
+
+def test_from_config_passes_the_configured_timeout(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rag import tracing
+
+    created: dict = {}
+
+    def fake_client(**kwargs):
+        created.update(kwargs)
+        return FakeClient(reply())
+
+    monkeypatch.setattr(tracing, "get_llm_client", fake_client)
+    monkeypatch.setenv("GEMINI_KEY", "test-key")
+    config = load_config(config_path)
+
+    LLM.from_config(config).complete("s", "u")
+
+    assert (created["timeout"], created["max_retries"]) == (60.0, 0)
+
+
+def test_last_attempts_counts_the_retry(config_path: Path) -> None:
+    llm = make_llm(config_path, FakeClient(connection_error(), reply()))
+    assert llm.last_attempts == 0
+    llm.complete("rules", "question")
+    assert llm.last_attempts == 2

@@ -129,6 +129,14 @@ def test_cli_says_when_nothing_matches(retriever, capsys) -> None:
     assert "confidence: 0.0000" in out
 
 
+def test_cli_without_reranker_has_no_confidence(retriever, capsys) -> None:
+    retriever.result = RetrievalResult(RESULTS, None)
+
+    assert main(["ask", "q?", "--retrieve-only", "--no-rerank"]) == 0
+
+    assert "confidence: n/a (the reranker is off" in capsys.readouterr().out
+
+
 def test_cli_reports_errors_without_a_traceback(retriever, capsys) -> None:
     retriever.error = CollectionNotFoundError("collection 'chunks_headers' not found")
 
@@ -140,3 +148,18 @@ def test_cli_rejects_an_empty_question(retriever, capsys) -> None:
     assert main(["ask", "   ", "--retrieve-only"]) == 1
     assert "question is empty" in capsys.readouterr().err
     assert retriever.calls == []
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--sweep", "--split", "test"], "only the dev split"),
+        (["--diagnose", "--split", "test"], "only the dev split"),
+        (["--split", "dev"], "--split works with --suite"),
+        (["--sweep", "--suite", "golden"], "choose one of"),
+        (["--label", "--retrieval-only"], "--retrieval-only doesn't apply"),
+    ],
+)
+def test_eval_rejects_bad_flag_combinations(flags, message, capsys, config_path) -> None:
+    assert main(["eval", *flags]) == 1
+    assert message in capsys.readouterr().err

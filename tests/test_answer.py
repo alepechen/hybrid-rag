@@ -100,6 +100,9 @@ def test_confidence_at_or_above_the_threshold_calls_the_llm(
         (REFUSAL, "insufficient_context"),
         ("I don't know. The blocks cover something else.", "insufficient_context"),
         ("The docs say I don't know is the default [1].", "answered"),
+        ("I don\u2019t know based on the provided documents.", "insufficient_context"),
+        ("i don't know.", "insufficient_context"),
+        ("  I DON'T KNOW.", "insufficient_context"),
     ],
 )
 def test_status_depends_on_how_the_reply_starts(config: Config, reply: str, status: str) -> None:
@@ -229,3 +232,28 @@ def test_invalid_refusal_json_falls_back_to_the_string_check(config: Config) -> 
     # Not JSON and not an "I don't know": it is treated as an ordinary, uncited answer.
     assert (broken.status, broken.refusal) == ("answered", None)
     assert broken.warnings == ["the answer has no citations"]
+
+
+def test_without_a_retrieval_confidence_the_gate_only_needs_chunks(config: Config) -> None:
+    llm = FakeLLM("It is 3 [1].")
+
+    result = answer(QUESTION, config, FakeRetriever(RetrievalResult([scored("a.md")], None)), llm)
+
+    assert len(llm.calls) == 1
+    assert result.status == "answered"
+    assert "reranker off" in result.warnings[-1]
+    assert "retrieval" not in result.confidence_breakdown
+    assert result.confidence == result.confidence_breakdown["composite"]
+
+
+def test_without_a_retrieval_confidence_no_chunks_still_refuses(config: Config) -> None:
+    llm = FakeLLM()
+
+    result = answer(QUESTION, config, FakeRetriever(RetrievalResult([], None)), llm)
+
+    assert llm.calls == []
+    assert (result.status, result.confidence, result.confidence_breakdown) == (
+        "insufficient_context",
+        0.0,
+        {},
+    )

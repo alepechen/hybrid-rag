@@ -88,6 +88,13 @@ def test_returns_at_most_k() -> None:
     assert len(SparseIndex(CHUNKS).search("the server retries logs python", k=2)) == 2
 
 
+@pytest.mark.parametrize("k", [0, -1])
+def test_k_below_one_is_rejected(k: int) -> None:
+    # Before this check, k=-1 quietly dropped the last match instead of failing.
+    with pytest.raises(ValueError, match="at least 1"):
+        SparseIndex(CHUNKS).search("server", k=k)
+
+
 @pytest.mark.parametrize("question", ["zebra", "", "?!"])
 def test_no_match_gives_no_results(question: str) -> None:
     assert SparseIndex(CHUNKS).search(question, k=5) == []

@@ -87,3 +87,18 @@ def test_shipped_config_has_the_weights(config_path: Path) -> None:
     confidence = load_config(config_path).confidence
 
     assert (confidence.weight_retrieval, confidence.weight_citations) == (0.5, 0.3)
+
+
+def test_composite_without_retrieval_uses_the_other_two() -> None:
+    scores = score_answer("What is max_retries?", "max_retries is 3 [1]. Also 4.", None, WEIGHTS)
+
+    assert "retrieval" not in scores
+    assert scores["composite"] == pytest.approx((0.3 * 0.5 + 0.2 * 1.0) / 0.5)
+
+
+def test_composite_without_retrieval_when_only_retrieval_had_weight() -> None:
+    weights = replace(WEIGHTS, weight_citations=0.0, weight_completeness=0.0)
+
+    scores = score_answer("What is max_retries?", "max_retries is 3 [1]. Also 4.", None, weights)
+
+    assert scores["composite"] == pytest.approx((0.5 + 1.0) / 2)  # equal weights

@@ -4,7 +4,7 @@ Chroma is the only stored index, so a record must hold everything needed to rebu
 `Chunk`. How chunks are written and how they are read back both live in this module.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -101,8 +101,7 @@ def upsert_chunks(
 ) -> None:
     """Insert or update chunks, storing the raw text as the document.
 
-    Records whose ID is not in `chunks` are left untouched. To remove leftovers from an
-    earlier run, recreate the collection with `reset=True`.
+    Records whose ID is not in `chunks` are left untouched; `remove_stale` deletes them.
     """
     if len(chunks) != len(embeddings):
         raise ValueError(f"got {len(chunks)} chunks but {len(embeddings)} embeddings")
@@ -118,6 +117,19 @@ def upsert_chunks(
         )
 
 
+def remove_stale(client: ClientAPI, collection: Collection, keep_ids: Set[str]) -> int:
+    """Delete every record whose ID is not in `keep_ids`, and return how many were deleted.
+
+    After an ingest, these are chunks of deleted files, the old tail of a file that got
+    shorter, and chunks that have since become duplicates.
+    """
+    stale = [chunk_id for chunk_id in collection.get(include=[])["ids"] if chunk_id not in keep_ids]
+    limit = client.get_max_batch_size()
+    for start in range(0, len(stale), limit):
+        collection.delete(ids=stale[start : start + limit])
+    return len(stale)
+
+
 @dataclass
 class IngestSummary:
     """Counts from one ingestion run.
@@ -130,6 +142,7 @@ class IngestSummary:
     chunks_created: int
     duplicates_dropped: int
     near_duplicates_dropped: int
+    stale_records_removed: int
     average_chunk_length: float
     min_chunk_length: int
     max_chunk_length: int
@@ -143,6 +156,7 @@ class IngestSummary:
             ("chunks created", self.chunks_created),
             ("duplicates dropped", self.duplicates_dropped),
             ("near-duplicates dropped", self.near_duplicates_dropped),
+            ("stale records removed", self.stale_records_removed),
             ("average chunk length", f"{self.average_chunk_length:.0f}"),
             ("minimum chunk length", self.min_chunk_length),
             ("maximum chunk length", self.max_chunk_length),
@@ -155,11 +169,17 @@ class IngestSummary:
 def run_ingest(config: Config, embedder: Embedder, reset: bool = False) -> IngestSummary:
     """Load, chunk, deduplicate, embed and index the corpus with the configured strategy.
 
-    The collection is only touched after embedding succeeds, so a failed API call never
-    leaves a reset collection empty.
+    Afterwards the collection holds exactly this run's chunks: records left from earlier
+    runs are deleted, with or without `reset`. The collection is only touched after
+    embedding succeeds, so a failed API call never leaves it empty. Nor does a docs folder
+    with nothing to load: that raises `FileNotFoundError` instead.
     """
     strategy = config.chunking.strategy
     loaded = load_documents(config.paths.docs_dir)
+    if not loaded.documents:
+        raise FileNotFoundError(
+            f"no loadable .md or .pdf documents in {config.paths.docs_dir}; index left unchanged"
+        )
     # Only the semantic chunker embeds while chunking. Its cache counts join the summary.
     sentence_embeddings = None
     if strategy == "semantic":
@@ -178,6 +198,7 @@ def run_ingest(config: Config, embedder: Embedder, reset: bool = False) -> Inges
     client = open_client(config.paths.chroma_dir)
     collection = create_collection(client, strategy, reset=reset)
     upsert_chunks(client, collection, distinct.kept, distinct.vectors)
+    stale = remove_stale(client, collection, {chunk.id for chunk in distinct.kept})
 
     lengths = [len(chunk.text) for chunk in distinct.kept]
     return IngestSummary(
@@ -186,6 +207,7 @@ def run_ingest(config: Config, embedder: Embedder, reset: bool = False) -> Inges
         chunks_created=len(chunks),
         duplicates_dropped=len(unique.dropped),
         near_duplicates_dropped=len(distinct.dropped),
+        stale_records_removed=stale,
         average_chunk_length=sum(lengths) / len(lengths) if lengths else 0.0,
         min_chunk_length=min(lengths, default=0),
         max_chunk_length=max(lengths, default=0),

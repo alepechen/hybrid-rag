@@ -122,6 +122,51 @@ def _locate(text: str, piece: str, start: int) -> tuple[int, int]:
     return match.start(), match.end()
 
 
+Span = tuple[int, int]  # start and end offsets in the protected text
+
+
+def _chunk_spans(
+    protected: ProtectedText, config: ChunkingConfig, embeddings: Embeddings
+) -> list[Span]:
+    """Run LangChain's chunker and find each piece's place in the protected text."""
+    chunker = SemanticChunker(
+        embeddings,
+        breakpoint_threshold_type="percentile",
+        breakpoint_threshold_amount=config.semantic_breakpoint_percentile,
+        min_chunk_size=config.semantic_min_chars,
+    )
+    spans: list[Span] = []
+    position = 0
+    for piece in chunker.split_text(protected.text):
+        if not piece.strip():
+            continue
+        start, end = _locate(protected.text, piece, position)
+        spans.append((start, end))
+        position = end
+    return spans
+
+
+def _join_short_spans(protected: ProtectedText, spans: list[Span], min_chars: int) -> list[Span]:
+    """Join each span shorter than `min_chars` to the one after it; the last, to the one before.
+
+    The chunker's own minimum can leave a short last chunk, and it counts a code block as
+    one short token. So lengths here are measured with the code blocks put back.
+    """
+
+    def is_short(span: Span) -> bool:
+        return len(protected.restore(protected.text[span[0] : span[1]])) < min_chars
+
+    merged: list[Span] = []
+    for span in spans:
+        if merged and is_short(merged[-1]):
+            span = (merged.pop()[0], span[1])
+        merged.append(span)
+    if len(merged) > 1 and is_short(merged[-1]):
+        _, tail_end = merged.pop()
+        merged[-1] = (merged[-1][0], tail_end)
+    return merged
+
+
 def split_semantic(
     text: str, config: ChunkingConfig, embeddings: Embeddings, sections: bool
 ) -> list[tuple[str, str | None]]:
@@ -134,39 +179,12 @@ def split_semantic(
     if not text.strip():
         return []
     protected = protect_code_blocks(text)
-    chunker = SemanticChunker(
-        embeddings,
-        breakpoint_threshold_type="percentile",
-        breakpoint_threshold_amount=config.semantic_breakpoint_percentile,
-        min_chunk_size=config.semantic_min_chars,
-    )
-
-    spans: list[tuple[int, int]] = []
-    position = 0
-    for piece in chunker.split_text(protected.text):
-        if not piece.strip():
-            continue
-        start, end = _locate(protected.text, piece, position)
-        spans.append((start, end))
-        position = end
-
-    def length(span: tuple[int, int]) -> int:
-        return len(protected.restore(protected.text[span[0] : span[1]]))
-
-    # The chunker's own minimum can leave a short last chunk, and it counts a code block
-    # as one short token. So join short chunks here, by their real length.
-    merged: list[tuple[int, int]] = []
-    for span in spans:
-        if merged and length(merged[-1]) < config.semantic_min_chars:
-            span = (merged.pop()[0], span[1])
-        merged.append(span)
-    if len(merged) > 1 and length(merged[-1]) < config.semantic_min_chars:
-        tail = merged.pop()
-        merged[-1] = (merged[-1][0], tail[1])
+    spans = _chunk_spans(protected, config, embeddings)
+    spans = _join_short_spans(protected, spans, config.semantic_min_chars)
 
     headers = _headers(protected.text) if sections else []
     result = []
-    for start, end in merged:
+    for start, end in spans:
         section = _section_at(headers, _content_start(protected.text, start, end))
         chunk = protected.restore(protected.text[start:end])
         for piece in split_recursive(chunk, config.chunk_size, config.chunk_overlap):

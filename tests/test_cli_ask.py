@@ -176,3 +176,14 @@ def test_gate_refusal_output_has_only_places_to_check() -> None:
     assert format_answer(result) == (
         "No.\n\nCheck manually:\n- a.md › Config > Timeouts\n- b.pdf (p. 3)\n\nconfidence: 0.10"
     )
+
+
+def test_answer_without_retrieval_confidence_shows_n_a() -> None:
+    from rag.models import Answer
+
+    breakdown = {"citation_coverage": 0.5, "completeness": 1.0, "composite": 0.7}
+    result = Answer("It is 3 [1].", [1], [], 0.7, "answered", [], breakdown)
+
+    assert format_answer(result).endswith(
+        "confidence: 0.70 (retrieval n/a, citations 0.50, completeness 1.00)"
+    )

@@ -98,6 +98,24 @@ def test_invalid_override_is_rejected(config_path: Path) -> None:
         ("weight_citations: 0.3", "weight_citations: -1", "confidence weights"),
         ("min_term_overlap: 0.5", "min_term_overlap: 0", "min_term_overlap"),
         ("  near_dup_threshold: 0.95", "  near_dup: 0.95", "dedup"),
+        ("k_dense: 10", "k_dense: 0", "k_dense must be at least 1"),
+        ("k_sparse: 10", "k_sparse: -1", "k_sparse must be at least 1"),
+        ("rerank_candidates: 20", "rerank_candidates: 0", "rerank_candidates must be at least 1"),
+        ("final_k: 5", "final_k: 0", "final_k must be at least 1"),
+        ("final_k: 5", "final_k: 21", "final_k must not be larger than rerank_candidates"),
+        ("rrf_k: 60", "rrf_k: -1", "rrf_k"),
+        ("max_per_section: 0", "max_per_section: -1", "max_per_section must be >= 0"),
+        ("weight_dense: 0.7", "weight_dense: -0.7", "retrieval weights must be >= 0"),
+        ("min_confidence: 0.30", "min_confidence: 1.5", "min_confidence"),
+        ("fallback_sources: 3", "fallback_sources: 0", "fallback_sources"),
+        ("revision: 233902d25c440f23af6f7d6e94d2946bac0bee0a", 'revision: " "', "revision"),
+        ("request_timeout: 60", "request_timeout: 0", "request_timeout"),
+        ("batch_size: 100", "batch_size: 0", "batch_size"),
+        (
+            "request_timeout: 60 # seconds to wait for one LLM",
+            "request_timeout: -1 #",
+            "generation",
+        ),
     ],
 )
 def test_bad_config_gives_clear_error(config_path: Path, old: str, new: str, message: str) -> None:
@@ -162,3 +180,16 @@ def test_reasoning_effort_must_be_a_known_level(config_path: Path) -> None:
     )
     with pytest.raises(ConfigError, match="reasoning_effort"):
         load_config(config_path)
+
+
+def test_both_weights_zero_is_rejected_only_in_hybrid_mode(config_path: Path) -> None:
+    text = config_path.read_text()
+    text = text.replace("weight_dense: 0.7", "weight_dense: 0").replace(
+        "weight_sparse: 0.3", "weight_sparse: 0"
+    )
+    config_path.write_text(text)
+
+    with pytest.raises(ConfigError, match="must not both be 0"):
+        load_config(config_path)
+    config_path.write_text(text.replace("mode: hybrid", "mode: dense"))
+    assert load_config(config_path).retrieval.mode == "dense"

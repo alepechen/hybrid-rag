@@ -32,13 +32,13 @@ def deduplicate(chunks: Iterable[Chunk]) -> DedupResult:
     result = DedupResult(kept=[], dropped=[])
     examples: list[tuple[Chunk, Chunk]] = []
     for chunk in chunks:
-        first = first_by_hash.setdefault(chunk.content_hash, chunk)
-        if first is chunk:
+        if chunk.content_hash not in first_by_hash:
+            first_by_hash[chunk.content_hash] = chunk
             result.kept.append(chunk)
-            continue
-        result.dropped.append(chunk)
-        if len(examples) < MAX_LOGGED_EXAMPLES:
-            examples.append((chunk, first))
+        else:
+            result.dropped.append(chunk)
+            if len(examples) < MAX_LOGGED_EXAMPLES:
+                examples.append((chunk, first_by_hash[chunk.content_hash]))
 
     logger.info("Dropped %d duplicate chunk(s)", len(result.dropped))
     for duplicate, first in examples:
@@ -54,6 +54,26 @@ class NearDedupResult:
     kept: list[Chunk]
     vectors: list[list[float]]
     dropped: list[Chunk]
+
+
+def _unit_vectors(vectors: list[list[float]]) -> np.ndarray:
+    """Each vector scaled to length 1, so a dot product is the cosine similarity.
+
+    An all-zero vector stays zero, so its similarity to everything is 0 and it is never
+    dropped as a duplicate.
+    """
+    matrix = np.asarray(vectors, dtype=np.float64)
+    lengths = np.linalg.norm(matrix, axis=1, keepdims=True)
+    return matrix / np.where(lengths == 0, 1.0, lengths)
+
+
+def _most_similar(unit: np.ndarray, kept_rows: list[int], row: int) -> tuple[int | None, float]:
+    """The kept row closest to `row`, and the similarity. `(None, 0.0)` if nothing is kept yet."""
+    if not kept_rows:
+        return None, 0.0
+    similarities = unit[kept_rows] @ unit[row]
+    best = int(np.argmax(similarities))
+    return kept_rows[best], float(similarities[best])
 
 
 def near_deduplicate(
@@ -72,25 +92,21 @@ def near_deduplicate(
     if not chunks:
         return result
 
-    matrix = np.asarray(vectors, dtype=np.float64)
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    unit = matrix / np.where(norms == 0, 1.0, norms)  # an all-zero vector matches nothing
+    unit = _unit_vectors(vectors)
     kept_rows: list[int] = []
     for row, chunk in enumerate(chunks):
-        if kept_rows:
-            similarities = unit[kept_rows] @ unit[row]
-            best = int(np.argmax(similarities))
-            if similarities[best] > threshold:
-                result.dropped.append(chunk)
-                logger.info(
-                    "Near-duplicate: dropped %s, similar to %s (%.3f)",
-                    chunk.id,
-                    chunks[kept_rows[best]].id,
-                    similarities[best],
-                )
-                continue
-        kept_rows.append(row)
-        result.kept.append(chunk)
-        result.vectors.append(vectors[row])
+        twin, similarity = _most_similar(unit, kept_rows, row)
+        if twin is not None and similarity > threshold:
+            result.dropped.append(chunk)
+            logger.info(
+                "Near-duplicate: dropped %s, similar to %s (%.3f)",
+                chunk.id,
+                chunks[twin].id,
+                similarity,
+            )
+        else:
+            kept_rows.append(row)
+            result.kept.append(chunk)
+            result.vectors.append(vectors[row])
     logger.info("Dropped %d near-duplicate chunk(s)", len(result.dropped))
     return result

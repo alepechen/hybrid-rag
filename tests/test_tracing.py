@@ -66,8 +66,9 @@ def test_off_means_plain_client_and_no_langfuse_import(config_path: Path) -> Non
             return x + 1
 
     assert f(1) == 2
-    client = tracing.get_llm_client(api_key="k")
+    client = tracing.get_llm_client(api_key="k", timeout=12.5)
     assert type(client).__module__.startswith("openai")
+    assert client.timeout == 12.5
     tracing.flush()
     assert "langfuse" not in sys.modules
 

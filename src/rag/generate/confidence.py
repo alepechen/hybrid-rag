@@ -59,23 +59,28 @@ def completeness(question: str, answer_text: str, min_overlap: float) -> float:
 
 
 def score_answer(
-    question: str, answer_text: str, retrieval: float, config: ConfidenceConfig
+    question: str, answer_text: str, retrieval: float | None, config: ConfidenceConfig
 ) -> dict[str, float]:
     """The three scores and their weighted average, as `retrieval`, `citation_coverage`,
     `completeness` and `composite`. All are between 0 and 1.
 
-    `answer_text` is the checked text, so removed citations don't count.
+    `answer_text` is the checked text, so removed citations don't count. A `None`
+    retrieval score (reranking off) is left out, and the composite averages the other
+    two with their own weights, or equally if both of those weights are 0.
     """
     scores = {
-        "retrieval": retrieval,
         "citation_coverage": citation_coverage(answer_text),
         "completeness": completeness(question, answer_text, config.min_term_overlap),
     }
     weights = {
-        "retrieval": config.weight_retrieval,
         "citation_coverage": config.weight_citations,
         "completeness": config.weight_completeness,
     }
+    if retrieval is not None:
+        scores = {"retrieval": retrieval, **scores}
+        weights["retrieval"] = config.weight_retrieval
     total = sum(weights.values())
+    if total == 0:  # only possible without retrieval, when its weight was the only one
+        weights, total = dict.fromkeys(weights, 1.0), float(len(weights))
     scores["composite"] = sum(weights[name] * scores[name] for name in weights) / total
     return scores
