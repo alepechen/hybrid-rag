@@ -20,10 +20,13 @@ dependencies = [
     "pyyaml",
     "python-dotenv",
     "langfuse>=5",
+    "fastapi",
+    "uvicorn",
+    "python-multipart",  # file uploads
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "httpx"]  # httpx: FastAPI's test client
 
 [project.scripts]
 rag = "rag.cli:main"

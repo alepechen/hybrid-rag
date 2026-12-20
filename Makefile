@@ -1,4 +1,4 @@
-.PHONY: install test lint ingest ask eval
+.PHONY: install test lint ingest ask eval api
 
 install:
 	pip install -e ".[dev]"
@@ -22,3 +22,6 @@ ask:
 
 eval:
 	rag eval
+
+api:
+	uvicorn rag.api.app:app --port 8000

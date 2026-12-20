@@ -47,6 +47,9 @@ _state = _State()
 _question_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "question_id", default=None
 )
+# The trace of the current request. `_state.trace_id` is process-wide and so is wrong when
+# the API serves requests in parallel threads.
+_trace_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("trace_id", default=None)
 
 
 def _client() -> Any:
@@ -154,10 +157,16 @@ def trace_metadata() -> Iterator[None]:
     if (question_id := _question_id.get()) is not None:
         metadata["question_id"] = question_id
     _state.trace_id = _client().get_current_trace_id()
+    _trace_id.set(_state.trace_id)
     with propagate_attributes(
         metadata=metadata, tags=list(_state.tags), session_id=_state.session_id
     ):
         yield
+
+
+def current_trace_id() -> str | None:
+    """The ID of the trace made by this thread's or task's latest traced call, if tracing is on."""
+    return _trace_id.get() if _state.enabled else None
 
 
 def trace_url() -> str | None:

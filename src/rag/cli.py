@@ -1,6 +1,7 @@
 """Command-line interface: `rag ingest | ask | eval`."""
 
 import argparse
+import json
 import logging
 import sys
 from collections.abc import Callable, Sequence
@@ -13,6 +14,7 @@ import yaml
 from rag import tracing
 from rag.config import MODES, STRATEGIES, Config, ConfigError, apply_overrides, load_config
 from rag.models import Answer, ScoredChunk
+from rag.serialize import answer_to_dict
 
 if TYPE_CHECKING:
     from rag.retrieve.pipeline import Retriever
@@ -42,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--retrieve-only", action="store_true", help="show the retrieved chunks; no LLM call"
     )
     ask.add_argument("--debug", action="store_true", help="show retrieval details")
+    ask.add_argument("--json", action="store_true", help="print the answer as JSON")
     ask.add_argument(
         "--verify",
         action="store_true",
@@ -239,7 +242,12 @@ def _place(result: ScoredChunk) -> str:
 
 
 def _ask(
-    config: Config, question: str, retrieve_only: bool, debug: bool, verify: bool = False
+    config: Config,
+    question: str,
+    retrieve_only: bool,
+    debug: bool,
+    verify: bool = False,
+    as_json: bool = False,
 ) -> int:
     import openai
 
@@ -252,6 +260,12 @@ def _ask(
     if not question.strip():
         print("error: the question is empty", file=sys.stderr)
         return 1
+    if as_json and retrieve_only:
+        print(
+            "error: --json prints an answer, so it can't be used with --retrieve-only",
+            file=sys.stderr,
+        )
+        return 1
     try:
         with Retriever(config) as retriever:
             if retrieve_only:
@@ -261,10 +275,13 @@ def _ask(
                 result = answer(question, config, retriever, LLM.from_config(config))
                 if verify:
                     verify_citations(result, Judge.from_config(config))
-                if debug and result.sources:
-                    print(format_debug_table(result.sources), end="\n\n")
-                print(format_answer(result))
-                _print_trace_url(debug)
+                if as_json:
+                    print(json.dumps(answer_to_dict(result, tracing.current_trace_id()), indent=2))
+                else:
+                    if debug and result.sources:
+                        print(format_debug_table(result.sources), end="\n\n")
+                    print(format_answer(result))
+                    _print_trace_url(debug)
     # `OSError` and `RuntimeError` cover a reranker that can't be downloaded or run.
     except (
         ConfigError,
@@ -580,6 +597,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 retrieve_only=args.retrieve_only,
                 debug=args.debug,
                 verify=args.verify,
+                as_json=args.json,
             )
         if args.command == "eval" and (
             args.suite

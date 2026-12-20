@@ -17,6 +17,7 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 | 8. Citation check           | Deterministic `[n]` check, cited sources, eval warnings       | Implemented; manual check pending       |
 | Confidence scorer           | Composite of retrieval, citation coverage and completeness    | Implemented; weights untuned            |
 | 9. Golden set (part 1)      | `eval/golden.yaml`: 34 of about 50 questions, with splits     | Partly done; needs your questions       |
+| 12. API                     | FastAPI service, `rag ask --json`; no tests yet, by choice    | Implemented; manual check pending       |
 | 10. Retrieval tuning        | Section cap, `--sweep`, `--diagnose`, suite splits and timings | Tools built, dev runs done; test-split runs pending |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
@@ -49,6 +50,8 @@ The first question downloads the reranker model (about 90 MB).
 | `rag ask "..." --no-rerank`                        | Skips the reranker model; no retrieval confidence    |
 | `rag eval --retrieval-only`                        | Scores retrieval on the 15 questions; no LLM calls   |
 | `rag eval`                                         | Also runs the end-to-end pass (about 15 LLM calls)   |
+| `rag ask "..." --json`                             | Prints the answer as JSON (same format as the API)   |
+| `make api`                                         | Starts the API on port 8000; OpenAPI docs at `/docs` |
 | `rag eval --validate`                              | Checks both question files against the documents     |
 
 Tunable settings, such as chunk sizes, k values, model names and thresholds, are in [`config.yaml`](config.yaml).
