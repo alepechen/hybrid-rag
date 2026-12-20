@@ -18,6 +18,7 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 | Confidence scorer           | Composite of retrieval, citation coverage and completeness    | Implemented; weights untuned            |
 | 9. Golden set (part 1)      | `eval/golden.yaml`: 34 of about 50 questions, with splits     | Partly done; needs your questions       |
 | 12. API                     | FastAPI service, `rag ask --json`; no tests yet, by choice    | Implemented; manual check pending       |
+| 13. Dashboard               | Dropped: the judge suite and `--debug` cover it               | Dropped                                 |
 | 10. Retrieval tuning        | Section cap, `--sweep`, `--diagnose`, suite splits and timings | Tools built, dev runs done; test-split runs pending |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
@@ -38,6 +39,16 @@ make lint
 ```
 
 The first question downloads the reranker model (about 90 MB).
+
+**Docker (API only):**
+
+```sh
+docker build -t rag-hybrid .
+docker run -p 8000:8000 -e GEMINI_KEY=... \
+  -v rag-chroma:/app/data/chroma -v rag-cache:/app/data/cache rag-hybrid
+```
+
+The image holds the corpus and the reranker, but not the index: ingest once with `docker exec <container> rag ingest --strategy headers` (and the other strategies), or upload files through `/v1/ingest`. The volumes keep the index and the embedding cache between runs.
 
 | Command                                            | What it does                                         |
 | -------------------------------------------------- | ---------------------------------------------------- |
@@ -327,4 +338,4 @@ Later phases:
 - Near-duplicate removal
 - A composite confidence score
 - A set of 50 or more reference questions, with faithfulness metrics
-- A FastAPI service, dashboard and Docker setup
+- A FastAPI service and Docker setup (no dashboard: the judge suite and `--debug` cover it)
