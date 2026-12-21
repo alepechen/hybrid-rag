@@ -181,7 +181,10 @@ def trace_url() -> str | None:
 
 
 def get_llm_client(
-    max_retries: int = 0, api_key: str | None = None, timeout: float = 60.0
+    max_retries: int = 0,
+    api_key: str | None = None,
+    timeout: float = 60.0,
+    base_url: str = API_BASE_URL,
 ) -> openai.OpenAI:
     """The chat client: Langfuse's drop-in `openai.OpenAI` when tracing is on, else the plain one.
 
@@ -190,7 +193,7 @@ def get_llm_client(
     """
     kwargs: dict[str, Any] = {
         "api_key": api_key,
-        "base_url": API_BASE_URL,
+        "base_url": base_url,
         "max_retries": max_retries,
         # The library's default is 10 minutes. A stalled call should fail and be retried.
         "timeout": timeout,

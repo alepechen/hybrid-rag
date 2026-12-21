@@ -19,7 +19,7 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 | 9. Golden set (part 1)      | `eval/golden.yaml`: 34 of about 50 questions, with splits     | Partly done; needs your questions       |
 | 12. API                     | FastAPI service, `rag ask --json`; no tests yet, by choice    | Implemented; manual check pending       |
 | 13. Dashboard               | Dropped: the judge suite and `--debug` cover it               | Dropped                                 |
-| 10. Retrieval tuning        | Section cap, `--sweep`, `--diagnose`, suite splits and timings | Tools built, dev runs done; test-split runs pending |
+| 10. Retrieval tuning        | Section cap (`max_per_section`) and suite splits | Built; sweep, diagnose and stage timings removed |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
 
@@ -63,6 +63,7 @@ The image holds the corpus and the reranker, but not the index: ingest once with
 | `rag eval`                                         | Also runs the end-to-end pass (about 15 LLM calls)   |
 | `rag ask "..." --json`                             | Prints the answer as JSON (same format as the API)   |
 | `make api`                                         | Starts the API on port 8000; OpenAPI docs at `/docs` |
+| `rag eval --suite golden --limit 10` | Runs 10 questions spread over the types, to stay under API rate limits |
 | `rag eval --validate`                              | Checks both question files against the documents     |
 
 Tunable settings, such as chunk sizes, k values, model names and thresholds, are in [`config.yaml`](config.yaml).
@@ -208,11 +209,7 @@ confidence: 1.00
 
 - **Why the fusion weights barely matter:** the reranker re-scores every candidate it is given and ignores the fused order. So `weight_dense` only changes the result when the reranker sees fewer candidates than the two searches return together (`rerank_candidates < k_dense + k_sparse`): the weights then decide which candidates are cut. With the defaults (10 + 10 candidates, `rerank_candidates: 20`), hybrid with reranking means "rerank the union of both lists", and the weights do nothing.
 - **Section cap:** `retrieval.max_per_section` (default `0`, off) keeps at most that many final chunks from one file section, or one PDF page for chunks without a section. Chunks with neither (all `fixed` Markdown chunks) are not capped, so the cap never becomes a per-file limit. It is applied after reranking the whole pool and before the cut to `final_k`, so it doesn't return fewer chunks than `final_k` when there are enough sections.
-- **`rag eval --diagnose`** (dev split only, no LLM calls): for each evidence item, the rank of its chunk in the dense list, the BM25 list, the fused list, the reranker's order and the final list, with a verdict: `found`, `found by neither`, `lost in fusion`, `lost in reranking` or `lost to section cap`.
-- **`rag eval --sweep`** (dev split only, no LLM calls): hybrid with reranking, over `k_candidates` 5/10/20 × `rerank_candidates` 10/20 × `weight_dense` 0.3/0.5/0.7 × `max_per_section` 0/2. Combinations that can't differ are merged, which leaves 22 rows. Rows are sorted by hit@5, then MRR, with ties going to the current settings and then to the fewest changes. A row is recommended only if it beats the current settings by at least one question. Reference rows show each mode with the reranker on and off. The grid is in `src/rag/eval/sweep.py`, not `config.yaml`, so editing it doesn't change the config hash.
 - **Suite options:** `rag eval --suite golden --split dev|test` runs one split. `--retrieval-only` skips the answers and the judge.
-- **Stage timings:** each suite run prints p50 and p95 per stage (query embedding, dense search, BM25, fusion, reranking, LLM), measured with `perf_counter` in the pipeline. One untimed warm-up question loads the reranker and builds BM25 first. The full suite skips the question cache, so `embed` is real API latency; `--retrieval-only` uses the cache and says so under the table. Retried LLM calls are counted.
-- **`--sweep` and `--diagnose` refuse `--split test`**: settings chosen on test questions would make the test results meaningless.
 
 ### Tracing (Task 6)
 
@@ -290,18 +287,6 @@ What the numbers show:
 - **`headers` vs `fixed`:** `headers` has the higher MRR when the reranker is on (0.73 against 0.62–0.66), and a steadier hit@5 (0.85 in every mode, while `fixed` ranges from 0.77 to 0.92).
 - **`multi_section`** questions mostly fail. For both, the first evidence item is found at rank 3 and the second isn't in the top 5.
 
-### Retrieval tuning on the dev split (Task 10)
-
-From `rag eval --diagnose` and `rag eval --sweep` with the `headers` strategy (10 answerable dev questions, so one question is 10 points of hit@5). With reranking on, 11 of the 14 evidence items reach the top 5. The other 3 were lost here:
-
-- **q13** (`multi_section`), `additional-responses.md`: found by neither search. The other evidence item is found at rank 3.
-- **q42** (`multi_hop`), `dataclasses.md`: dense rank 1, fused rank 3, but the reranker put it 11th.
-- **q52** (`ambiguous`), one `opentelemetry.md` item: dense rank 3, fused rank 4, but the reranker put it 7th.
-
-The sweep found no better settings: all 22 rows tie at 7/10 hit@5 and 0.65 MRR, so it recommends keeping the current ones. The reference rows point at the reranker, not fusion: hybrid and dense search both reach 8/10 without the reranker and 7/10 with it. Reranking still raises sparse search from 5/10 to 7/10.
-
-The baseline and tuned test-split tables and the latency table are pending (`rag eval --suite golden --split test --retrieval-only`, then the full run for timings).
-
 ## Limitations
 
 - **BM25 is ASCII-only:** the tokenizer keeps only `a-z`, `0-9` and `_` (plus `.` and `-` inside identifiers), so words with other letters, such as "café" or any Cyrillic text, are invisible to keyword search. Dense search still sees them.
@@ -314,7 +299,6 @@ The baseline and tuned test-split tables and the latency table are pending (`rag
 - **Citations:** the check is deterministic, so it can't tell whether a cited block supports its sentence. Sentences are split with a simple regex, so an abbreviation such as "e.g." ends one, and a sentence with no letters or digits is not counted. A refusal is not checked.
 - **Refusal detection:** the status depends on the reply starting with exactly `I don't know`.
 - **Token limit:** by default Gemini spent about 440 hidden "thinking" tokens on a 36-token answer, which could use up `max_tokens: 600`. `generation.reasoning_effort: none` turns thinking off (`minimal` is rejected by the endpoint). An empty reply, or one cut off at the limit, is now an error with a warning and is never shown as an answer.
-- **Tuning on 10 questions:** the dev split has 10 answerable questions, so the sweep can only see differences of 10 points of hit@5, and a recommended row may still be noise. That is why ties go to the current settings and a change needs a whole extra question.
 - **Small evaluation set:** 15 questions, 13 of them scored for retrieval, written by one person from the same documents they test. The `unanswerable` questions are only 2, and one (GraphQL) scored a retrieval confidence of 0.56 in a quick check, above the 0.30 gate.
 - **Tracing sends data out:** with keys set, questions, answers and the first `tracing.chunk_text_chars` characters of each chunk go to Langfuse Cloud. Set it to `0` to keep chunk text out.
 - **One provider:** only Gemini is supported. Development used a free-tier key, whose rate limits can slow ingestion.

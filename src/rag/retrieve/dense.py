@@ -1,7 +1,5 @@
 """Dense retrieval from Chroma."""
 
-import time
-
 from chromadb.api.models.Collection import Collection
 
 from rag import tracing
@@ -17,7 +15,6 @@ def dense_search(
     embedder: Embedder,
     k: int,
     cache_question: bool = True,
-    timings: dict[str, float] | None = None,
 ) -> list[ScoredChunk]:
     """Return the `k` chunks closest to the question, best first.
 
@@ -25,23 +22,16 @@ def dense_search(
     cosine distance. It ranges from -1 to 1 and is not a confidence value. The question
     must be embedded with the same model as the collection, so pass the config's embedder.
     `cache_question=False` keeps the question out of the on-disk embedding cache.
-    If `timings` is given, the seconds spent embedding the question and querying Chroma
-    are stored in it as `embed` and `dense`.
     """
     if k < 1:
         raise ValueError("k must be at least 1")
     tracing.record(input={"question": question, "k": k})
-    start = time.perf_counter()
     [vector] = embedder.embed([question], cache=cache_question).vectors
-    embedded = time.perf_counter()
     result = collection.query(
         query_embeddings=[vector],
         n_results=k,
         include=["documents", "metadatas", "distances"],
     )
-    if timings is not None:
-        timings["embed"] = embedded - start
-        timings["dense"] = time.perf_counter() - embedded
     # Chroma returns one list per query, and we sent one query.
     records = zip(
         result["ids"][0],

@@ -45,13 +45,6 @@ class LLM:
         self._client: Any = None
         self._client_lock = threading.Lock()
         self._sleep = sleep
-        # Per thread, so that parallel requests (the API) each see their own call's count.
-        self._local = threading.local()
-
-    @property
-    def last_attempts(self) -> int:
-        """How many requests this thread's latest `complete` call sent (0 before any)."""
-        return getattr(self._local, "attempts", 0)
 
     @classmethod
     def from_config(cls, config: Config) -> "LLM":
@@ -59,8 +52,9 @@ class LLM:
             # The library's own retries are off, so that ours are the only ones.
             return tracing.get_llm_client(
                 max_retries=0,
-                api_key=config.require_api_key(),
+                api_key=config.require_api_key(config.generation.api_key_env),
                 timeout=config.generation.request_timeout,
+                base_url=config.generation.base_url,
             )
 
         return cls(config.generation, client_factory=make_client)
@@ -75,8 +69,12 @@ class LLM:
             if self._client is None:
                 self._client = self._client_factory()
         for attempt in range(MAX_RETRIES + 1):
-            self._local.attempts = attempt + 1
             try:
+                extra = (
+                    {}
+                    if self.settings.reasoning_effort == "omit"
+                    else {"reasoning_effort": self.settings.reasoning_effort}
+                )
                 response = self._client.chat.completions.create(
                     model=self.settings.model,
                     messages=[
@@ -85,7 +83,7 @@ class LLM:
                     ],
                     temperature=self.settings.temperature,
                     max_tokens=self.settings.max_tokens,
-                    reasoning_effort=self.settings.reasoning_effort,
+                    **extra,
                 )
                 break
             except openai.OpenAIError as error:

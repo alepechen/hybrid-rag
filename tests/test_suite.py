@@ -153,45 +153,6 @@ def test_retrieval_only_render_shows_retrieval_columns(config_path: Path) -> Non
     assert "correctness" not in table and "Failed" not in table
 
 
-def test_percentile_is_nearest_rank() -> None:
-    from rag.eval.suite import percentile
-
-    values = [float(v) for v in range(1, 21)]
-    assert (percentile(values, 50), percentile(values, 95)) == (10.0, 19.0)
-    assert percentile([7.0], 95) == 7.0
-
-
-def test_suite_records_stage_and_llm_timings() -> None:
-    from rag.eval.suite import TimedLLM, render_timings, timing_summary
-
-    class TimedRetriever:
-        def retrieve(self, *args: object, **kwargs: object) -> RetrievalResult:
-            chunks = [chunk("The timeout is 30 seconds.")]
-            return RetrievalResult(chunks, 0.9, timings={"embed": 0.1, "rerank": 0.2})
-
-    class RetryingLLM:
-        last_attempts = 0
-
-        def complete(self, system: str, user: str) -> str:
-            self.last_attempts = 2
-            return "It is 30 [1]."
-
-    recorder = RecordingRetriever(TimedRetriever())
-    timed = TimedLLM(RetryingLLM())  # type: ignore[arg-type]
-
-    def answer_fn(text: str) -> Answer:
-        result = recorder.retrieve(text, "hybrid", "headers")
-        reply = timed.complete("rules", text)
-        return Answer(reply, [1], result.chunks, 0.9, "answered", [])
-
-    judge = ScriptedJudge([2])
-    [row] = run_suite([question("q1", "lookup")], recorder, answer_fn, judge, llm=timed)
-    assert set(row.timings) == {"embed", "rerank", "llm"} and row.llm_attempts == 2
-    assert timing_summary([row])["embed"]["p50_ms"] == pytest.approx(100.0)
-    table = render_timings([row], questions_cached=False)
-    assert "LLM calls retried: 1 of 1" in table and "question cache" not in table
-
-
 def test_an_api_timeout_fails_one_question_not_the_run() -> None:
     import httpx
     import openai

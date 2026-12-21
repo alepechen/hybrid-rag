@@ -36,15 +36,18 @@ confidence: # the answer's composite score; the gate still uses retrieval alone
   weight_completeness: 0.2
   min_term_overlap: 0.5 # share of a question part's key terms the answer must mention
 generation:
-  model: gemini-3.8-flash
+  model: gemini-3.5-flash-lite
   temperature: 0
   max_tokens: 600
   reasoning_effort: low # none | low | medium | high; thinking tokens would eat max_tokens
   request_timeout: 60 # seconds to wait for one LLM request (also the judge's) before retrying
-judge: # scores answers in evals and `rag ask --verify`; always temperature 0
-  model: gemini-3.5-flash-lite # a different model from generation.model, to reduce self-preference
+judge:
+  model: command-a-plus-05-2026
   max_tokens: 1500 # faithfulness lists every claim, so it needs more room than an answer
-  reasoning_effort: none # none | low | medium | high
+  reasoning_effort: omit # omit (not sent) | none | low | medium | high
+  base_url: https://api.cohere.ai/compatibility/v1
+  api_key_env: COHERE_KEY
+
 tracing:
   enabled: auto # auto = on when both Langfuse keys are set | true | false
   chunk_text_chars: 300 # how much of each chunk's text to send; 0 = ids and sources only

@@ -1,7 +1,6 @@
 """The retrieval pipeline: dense and/or sparse search, fusion, then reranking."""
 
 import threading
-import time
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -31,8 +30,6 @@ class RetrievalResult:
 
     The other fields show how the result was reached, for the eval:
 
-    - `timings`: seconds per stage for this call: `embed` (the question), `dense` (the
-      Chroma query), `sparse`, `fusion` and `rerank`. Only the stages that ran are present.
     - `candidates`: the list that went to the reranker, before it was cut to
       `rerank_candidates`: the fused list in hybrid mode, otherwise the one search's list.
     - `reranked`: the whole reranked pool, in the reranker's order, before the section cap
@@ -41,7 +38,6 @@ class RetrievalResult:
 
     chunks: list[ScoredChunk]
     confidence: float | None
-    timings: dict[str, float] = field(default_factory=dict)
     candidates: list[ScoredChunk] = field(default_factory=list)
     reranked: list[ScoredChunk] | None = None
 
@@ -54,9 +50,8 @@ class Retriever:
     be shared between threads. Use as a context manager, or call `close()`.
 
     `cache_questions=False` keeps questions out of the on-disk embedding cache, for a
-    service whose users' questions shouldn't be stored, and for timing real embedding
-    calls. The CLI and most of the eval keep the default, so repeated eval runs don't pay
-    to embed the same questions again.
+    service whose users' questions shouldn't be stored. The CLI and most of the eval keep
+    the default, so repeated eval runs don't pay to embed the same questions again.
 
     `rerank_cache` is passed to `rerank` (see there). Only the sweep uses it, and a
     retriever that has one must not be shared between threads.
@@ -133,11 +128,9 @@ class Retriever:
                     "rerank": rerank,
                 }
             )
-            timings: dict[str, float] = {}
-            candidates = self._candidates(question, mode, strategy, settings, timings)
+            candidates = self._candidates(question, mode, strategy, settings)
             cap = settings.max_per_section
             if rerank:
-                start = time.perf_counter()
                 reranked = rerank_chunks(
                     question,
                     candidates,
@@ -149,13 +142,12 @@ class Retriever:
                     final_k=settings.rerank_candidates,
                     cache=self._rerank_cache,
                 )
-                timings["rerank"] = time.perf_counter() - start
                 chunks = cap_per_section(reranked, cap)[: settings.final_k]
                 confidence = chunks[0].score if chunks else 0.0
-                final = RetrievalResult(chunks, confidence, timings, candidates, reranked)
+                final = RetrievalResult(chunks, confidence, candidates, reranked)
             else:
                 chunks = cap_per_section(candidates, cap)[: settings.final_k]
-                final = RetrievalResult(chunks, None, timings, candidates)
+                final = RetrievalResult(chunks, None, candidates)
             tracing.record(
                 output={
                     "chunks": tracing.chunk_summaries(final.chunks),
@@ -170,9 +162,8 @@ class Retriever:
         mode: str,
         strategy: str,
         settings: RetrievalConfig,
-        timings: dict[str, float],
     ) -> list[ScoredChunk]:
-        """The ordered list that goes to the reranker. Fills in each stage's time."""
+        """The ordered list that goes to the reranker."""
         collection = self._collection(strategy)
         dense: list[ScoredChunk] = []
         sparse: list[ScoredChunk] = []
@@ -183,26 +174,19 @@ class Retriever:
                 self._embedder,
                 settings.k_dense,
                 self._cache_questions,
-                timings=timings,
             )
         if mode != "dense":
-            index = self._sparse_index(strategy)  # built before the clock starts
-            start = time.perf_counter()
-            sparse = index.search(question, settings.k_sparse)
-            timings["sparse"] = time.perf_counter() - start
+            sparse = self._sparse_index(strategy).search(question, settings.k_sparse)
         if mode == "dense":
             return dense
         if mode == "sparse":
             return sparse
-        start = time.perf_counter()
-        fused = _fuse(
+        return _fuse(
             dense,
             sparse,
             weights={"dense": settings.weight_dense, "sparse": settings.weight_sparse},
             k=settings.rrf_k,
         )
-        timings["fusion"] = time.perf_counter() - start
-        return fused
 
     def _collection(self, strategy: str) -> Collection:
         with self._lock:

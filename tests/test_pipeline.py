@@ -385,27 +385,10 @@ def test_settings_override_one_call_only(config: Config, reranker: FakeReranker)
         assert len(retriever.retrieve(QUESTION, "hybrid", "headers").chunks) == 3
 
 
-def test_result_carries_candidates_and_stage_timings(
-    config: Config, reranker: FakeReranker
-) -> None:
+def test_result_carries_candidates(config: Config, reranker: FakeReranker) -> None:
     with Retriever(config, embedder=FakeEmbedder()) as retriever:
         hybrid = retriever.retrieve(QUESTION, "hybrid", "headers")
-        sparse = retriever.retrieve(QUESTION, "sparse", "headers", rerank=False)
-    assert set(hybrid.timings) == {"embed", "dense", "sparse", "fusion", "rerank"}
-    assert all(seconds >= 0 for seconds in hybrid.timings.values())
-    assert set(sparse.timings) == {"sparse"}
     assert {c.chunk.id for c in hybrid.candidates} == set(RECORDS)
-
-
-def test_timings_are_not_shared_between_threads(config: Config, reranker: FakeReranker) -> None:
-    with Retriever(config, embedder=FakeEmbedder()) as retriever:
-        retriever.retrieve(QUESTION, "hybrid", "headers")  # build BM25 and load the model first
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(
-                pool.map(lambda _: retriever.retrieve(QUESTION, "hybrid", "headers"), range(8))
-            )
-    assert len({id(r.timings) for r in results}) == 8
-    assert all(set(r.timings) == {"embed", "dense", "sparse", "fusion", "rerank"} for r in results)
 
 
 def test_rerank_cache_scores_each_pair_once(config: Config, reranker: FakeReranker) -> None:

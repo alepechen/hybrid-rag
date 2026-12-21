@@ -1,7 +1,7 @@
 """Load `config.yaml` and `.env` into frozen dataclasses."""
 
 import os
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, get_type_hints
 
@@ -11,7 +11,8 @@ from dotenv import dotenv_values
 STRATEGIES = ("fixed", "headers", "semantic")
 MODES = ("hybrid", "dense", "sparse")
 # Gemini's OpenAI-compatible endpoint rejects "minimal"; "none" turns thinking off.
-REASONING_EFFORTS = ("none", "low", "medium", "high")
+# "omit" leaves the parameter out of the request, for providers that reject it.
+REASONING_EFFORTS = ("omit", "none", "low", "medium", "high")
 API_KEY_VAR = "GEMINI_KEY"
 LANGFUSE_VARS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
 TRACING_MODES = ("auto", True, False)
@@ -88,6 +89,9 @@ class GenerationConfig:
     max_tokens: int
     reasoning_effort: str
     request_timeout: float  # seconds; the judge uses the same value
+    # Optional: another OpenAI-compatible provider. The key is read from this variable.
+    base_url: str = API_BASE_URL
+    api_key_env: str = API_KEY_VAR
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,9 @@ class JudgeConfig:
     model: str
     max_tokens: int
     reasoning_effort: str
+    # Optional: put the judge on another provider, so it doesn't share the answer model's quota.
+    base_url: str = API_BASE_URL
+    api_key_env: str = API_KEY_VAR
 
 
 @dataclass(frozen=True)
@@ -117,21 +124,24 @@ class Config:
     tracing: TracingConfig
     # Kept out of repr and `to_dict` so the secrets are never printed.
     api_key: str | None = field(default=None, repr=False)
+    # Keys for other providers named by `api_key_env`, by variable name.
+    extra_keys: dict[str, str] = field(default_factory=dict, repr=False)
     # The `LANGFUSE_*` variables that are set, from the environment or `.env`.
     langfuse_env: dict[str, str] = field(default_factory=dict, repr=False)
 
-    def require_api_key(self) -> str:
-        """Return the API key. Call this only where the API is actually used."""
-        if not self.api_key:
+    def require_api_key(self, var: str = API_KEY_VAR) -> str:
+        """Return the API key held in `var`. Call this only where the API is actually used."""
+        key = self.api_key if var == API_KEY_VAR else self.extra_keys.get(var)
+        if not key:
             raise ConfigError(
-                f"{API_KEY_VAR} is not set. Export it, or copy .env.example to .env and fill it in."
+                f"{var} is not set. Export it, or copy .env.example to .env and fill it in."
             )
-        return self.api_key
+        return key
 
     def to_dict(self) -> dict[str, Any]:
         """The resolved settings as plain types, without secrets."""
         data = asdict(self)
-        del data["api_key"], data["langfuse_env"]
+        del data["api_key"], data["extra_keys"], data["langfuse_env"]
         data["paths"] = {name: str(path) for name, path in data["paths"].items()}
         return data
 
@@ -141,13 +151,16 @@ def _build_section(cls: type, name: str, raw: Any) -> Any:
     if not isinstance(raw, dict):
         raise ConfigError(f"config section '{name}' is missing or is not a mapping")
     expected = {f.name for f in fields(cls)}
-    if missing := expected - raw.keys():
+    required = {f.name for f in fields(cls) if f.default is MISSING}
+    if missing := required - raw.keys():
         raise ConfigError(f"config section '{name}' is missing keys: {sorted(missing)}")
     if unknown := raw.keys() - expected:
         raise ConfigError(f"config section '{name}' has unknown keys: {sorted(unknown, key=str)}")
 
     values: dict[str, Any] = {}
     for key, kind in get_type_hints(cls).items():
+        if key not in raw:  # an optional key left out keeps its default
+            continue
         value = raw[key]
         if kind == str | bool:
             # YAML reads `true` and `false` as booleans, and `auto` as a string.
@@ -242,7 +255,7 @@ def load_config(path: str | Path = "config.yaml") -> Config:
         raise ConfigError(f"config file must contain a mapping: {path}")
 
     section_types = get_type_hints(Config)
-    del section_types["api_key"], section_types["langfuse_env"]
+    del section_types["api_key"], section_types["langfuse_env"], section_types["extra_keys"]
     if unknown := raw.keys() - section_types.keys():
         raise ConfigError(f"config file has unknown sections: {sorted(unknown, key=str)}")
     sections = {
@@ -259,7 +272,15 @@ def load_config(path: str | Path = "config.yaml") -> Config:
     langfuse_env = {
         name: v for name in LANGFUSE_VARS if (v := os.environ.get(name) or dotenv.get(name))
     }
-    config = Config(**sections, api_key=api_key or None, langfuse_env=langfuse_env)
+    other_vars = {
+        sections[name].api_key_env for name in ("generation", "judge")
+    } - {API_KEY_VAR}
+    extra_keys = {
+        name: v for name in other_vars if (v := os.environ.get(name) or dotenv.get(name))
+    }
+    config = Config(
+        **sections, api_key=api_key or None, extra_keys=extra_keys, langfuse_env=langfuse_env
+    )
     _validate(config)
     return config
 

@@ -48,6 +48,8 @@ class Judge:
             temperature=0,
             max_tokens=config.judge.max_tokens,
             reasoning_effort=config.judge.reasoning_effort,
+            base_url=config.judge.base_url,
+            api_key_env=config.judge.api_key_env,
         )
         return cls(LLM.from_config(replace(config, generation=settings)))
 

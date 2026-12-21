@@ -4,9 +4,8 @@ import argparse
 import json
 import logging
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
@@ -69,14 +68,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--split", choices=["dev", "test"], help="run --suite on one split of the golden set"
     )
     evaluate.add_argument(
-        "--sweep",
-        action="store_true",
-        help="try retrieval settings on the dev split and recommend the best (no LLM calls)",
-    )
-    evaluate.add_argument(
-        "--diagnose",
-        action="store_true",
-        help="show where each dev question's evidence was lost in retrieval (no LLM calls)",
+        "--limit",
+        type=int,
+        metavar="N",
+        help="run only N golden questions, spread over the types (fewer API calls)",
     )
     evaluate.add_argument("--strategy", choices=STRATEGIES, help="chunking strategy for --suite")
     evaluate.add_argument("--mode", choices=MODES, help="retrieval mode for --suite")
@@ -372,22 +367,26 @@ def _golden_action_problem(args: argparse.Namespace) -> str | None:
     """Why the golden-set flags can't be combined as given, or `None` if they can."""
     actions = [
         name
-        for name in ("suite", "label", "judge_agreement", "sweep", "diagnose")
+        for name in ("suite", "label", "judge_agreement")
         if getattr(args, name)
     ]
     if len(actions) > 1:
-        return "choose one of --suite, --label, --judge-agreement, --sweep, --diagnose"
-    if (args.sweep or args.diagnose) and args.split == "test":
-        return "--sweep and --diagnose use only the dev split"
-    if args.split and not (args.suite or args.sweep or args.diagnose):  # dev tools use dev only
-        return "--split works with --suite (and dev with --sweep or --diagnose)"
+        return "choose one of --suite, --label, --judge-agreement"
+    if args.split and not args.suite:
+        return "--split works with --suite"
+    if args.limit is not None and args.limit < 1:
+        return "--limit must be at least 1"
+    if args.limit is not None and (args.label or args.judge_agreement):
+        return "--limit doesn't apply to --label or --judge-agreement"
+    if args.limit is not None and not args.suite:
+        return "--limit works with --suite"
     if args.retrieval_only and (args.label or args.judge_agreement):
         return "--retrieval-only doesn't apply to --label or --judge-agreement"
     return None
 
 
 def _eval_golden(config: Config, args: argparse.Namespace) -> int:
-    """`rag eval --suite golden | --label | --judge-agreement | --sweep | --diagnose`."""
+    """`rag eval --suite golden | --label | --judge-agreement`."""
     import openai
 
     from rag.eval.judge import Judge, JudgeError
@@ -396,18 +395,16 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
         collect_labels,
         judge_agreement,
         load_labels,
+        pick_balanced,
         pick_for_labelling,
     )
     from rag.eval.questions import golden_problems, load_questions
     from rag.eval.suite import (
         RecordingRetriever,
-        TimedLLM,
         render_gaps,
         render_suite,
-        render_timings,
         run_retrieval_suite,
         run_suite,
-        warm_up,
         write_suite,
     )
     from rag.generate.answer import answer
@@ -426,19 +423,24 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
     if problems:
         return 1
     questions = load_questions(golden, golden=True)
-    split = "dev" if args.sweep or args.diagnose else args.split
+    split = args.split
     if split:
         questions = [q for q in questions if q.split == split]
         if not questions:
             print(f"error: {golden} has no {split} questions", file=sys.stderr)
             return 1
+    if args.limit is not None and args.limit < len(questions):
+        total = len(questions)
+        questions = pick_balanced(questions, args.limit)
+        # The label shows in the table and the saved file, so a sample isn't read as the full set.
+        split = f"{split or 'all'} (sample of {len(questions)} of {total})"
+        if not args.split:
+            print("note: the sample mixes dev and test; report only test numbers", file=sys.stderr)
     started = datetime.now()
 
     def progress(message: str) -> None:
         print(f"  {message}", file=sys.stderr)
 
-    if args.sweep or args.diagnose:
-        return _eval_dev_tools(config, args, questions, eval_dir, started, progress)
     strategy, mode = config.chunking.strategy, config.retrieval.mode
     try:
         if args.judge_agreement:
@@ -454,15 +456,12 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
         if args.suite and args.retrieval_only:
             tracing.set_run("eval", session_id=started.strftime("%Y%m%d-%H%M%S"))
             with Retriever(config) as retriever:
-                warm_up(retriever, questions[0].question, strategy, mode)
                 rows = run_retrieval_suite(questions, retriever, mode, strategy, progress)
             print(render_suite(rows, config, split))
-            print(render_timings(rows, questions_cached=True))
             saved = write_suite(eval_dir / "results", rows, config, now=started, split=split)
             print(f"Saved {saved}", file=sys.stderr)
             return 0
-        # The full suite times real embedding calls, so it skips the question cache.
-        with Retriever(config, cache_questions=not args.suite) as retriever:
+        with Retriever(config) as retriever:
             recorder = RecordingRetriever(retriever)
             llm = LLM.from_config(config)
             if args.label:
@@ -475,15 +474,12 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
                 print(f"Saved {added} new label(s) to {labels_path}")
                 return 0
             tracing.set_run("eval", session_id=started.strftime("%Y%m%d-%H%M%S"))
-            warm_up(retriever, questions[0].question, strategy, mode)
-            timed = TimedLLM(llm)
             rows = run_suite(
                 questions,
                 recorder,
-                lambda question: answer(question, config, recorder, timed),
+                lambda question: answer(question, config, recorder, llm),
                 Judge.from_config(config),
                 progress,
-                llm=timed,
             )
     except (
         ConfigError,
@@ -498,60 +494,8 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
         return 1
     print(render_suite(rows, config, split))
     print(render_gaps(rows))
-    print(render_timings(rows, questions_cached=False))
     saved = write_suite(eval_dir / "results", rows, config, now=started, split=split)
     print(f"Saved {saved}", file=sys.stderr)
-    return 0
-
-
-def _eval_dev_tools(
-    config: Config,
-    args: argparse.Namespace,
-    questions: list,
-    eval_dir: Path,
-    started: datetime,
-    progress: Callable[[str], None],
-) -> int:
-    """`rag eval --sweep` or `--diagnose`: retrieval only, on the dev questions given."""
-    import openai
-
-    from rag.eval.diagnose import render_diagnose, run_diagnose
-    from rag.eval.suite import warm_up
-    from rag.eval.sweep import render_sweep, run_sweep, write_sweep
-    from rag.ingest.index import CollectionNotFoundError
-    from rag.retrieve.pipeline import Retriever
-    from rag.retrieve.rerank import loaded_precision
-
-    strategy = config.chunking.strategy
-    try:
-        if args.diagnose:
-            with Retriever(config) as retriever:
-                rows = run_diagnose(questions, retriever, strategy, config.retrieval, progress)
-            print(render_diagnose(rows, config.retrieval))
-            return 0
-        # Each pair is reranked once, however many rows reuse it. One thread only.
-        with Retriever(config, rerank_cache={}) as retriever:
-            print("Warming up the reranker and BM25", file=sys.stderr)
-            warm_up(retriever, questions[0].question, strategy)
-            precision = loaded_precision(config.reranker.model, config.reranker.revision)
-            report = run_sweep(questions, retriever, strategy, config.retrieval, progress)
-            if (after := loaded_precision(config.reranker.model, config.reranker.revision)) != (
-                precision
-            ):
-                precision = f"{precision}, then {after} (rows mixed precisions; re-run the sweep)"
-    except (
-        ConfigError,
-        CollectionNotFoundError,
-        ValueError,
-        openai.OpenAIError,
-        OSError,
-        RuntimeError,
-    ) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
-    markdown = render_sweep(report, strategy, precision)
-    print(markdown)
-    print(f"Saved {write_sweep(eval_dir / 'results', markdown, now=started)}", file=sys.stderr)
     return 0
 
 
@@ -603,9 +547,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.suite
             or args.label
             or args.judge_agreement
-            or args.sweep
-            or args.diagnose
             or args.split  # rejected there: --split needs --suite
+            or args.limit is not None  # likewise: --limit needs --suite
         ):
             return _eval_golden(config, args)
         if args.command == "eval":

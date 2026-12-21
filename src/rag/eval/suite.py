@@ -1,8 +1,6 @@
-"""The golden-set suite (Tasks 9-10): retrieval, answer quality, refusals and stage timings."""
+"""The golden-set suite (Task 9): retrieval, answer quality and refusals."""
 
 import json
-import math
-import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -16,12 +14,9 @@ from rag.config import Config
 from rag.eval.judge import Judge, JudgeError, check_each_citation
 from rag.eval.metrics import K, score_question
 from rag.eval.questions import Question
-from rag.generate.llm import LLM, LLMError
+from rag.generate.llm import LLMError
 from rag.models import Answer
 from rag.retrieve.pipeline import RetrievalResult
-
-# The stages timed for each question, in pipeline order. `llm` is the answer call alone.
-STAGES = ("embed", "dense", "sparse", "fusion", "rerank", "llm")
 
 
 @dataclass
@@ -46,8 +41,6 @@ class SuiteRow:
     retrieval_only: bool = False
     # The answer's confidence parts and composite; empty for a refusal or a failed question.
     breakdown: dict[str, float] = field(default_factory=dict)
-    timings: dict[str, float] = field(default_factory=dict)  # seconds per stage
-    llm_attempts: int | None = None  # requests the answer call sent, if it called the LLM
 
 
 class RecordingRetriever:
@@ -62,46 +55,12 @@ class RecordingRetriever:
         return self.last
 
 
-class TimedLLM:
-    """Wraps an LLM and keeps the duration and request count of its latest call.
-
-    One instance serves one thread: the suite answers its questions one at a time.
-    """
-
-    def __init__(self, llm: LLM) -> None:
-        self._llm = llm
-        self.reset()
-
-    def reset(self) -> None:
-        self.seconds: float | None = None
-        self.attempts: int | None = None
-
-    def complete(self, system: str, user: str) -> str:
-        start = time.perf_counter()
-        try:
-            return self._llm.complete(system, user)
-        finally:
-            self.seconds = time.perf_counter() - start
-            self.attempts = self._llm.last_attempts
-
-
-def warm_up(retriever: Any, question: str, strategy: str, mode: str = "hybrid") -> None:
-    """Retrieve once, untimed, with reranking on: loads the reranker and builds BM25.
-
-    Otherwise the first question's timings would include the model load, and in a small
-    split the slowest question is the p95. A reranker that needs float64 also switches
-    here, before anything is scored.
-    """
-    retriever.retrieve(question, mode, strategy, rerank=True)
-
-
 def run_suite(
     questions: Sequence[Question],
     recorder: RecordingRetriever,
     answer_fn: Callable[[str], Answer],
     judge: Judge,
     progress: Callable[[str], None] = lambda message: None,
-    llm: TimedLLM | None = None,
 ) -> list[SuiteRow]:
     """Answer and judge every question. A failed LLM or judge call is recorded, not raised.
 
@@ -109,26 +68,22 @@ def run_suite(
     call doesn't end a long run.
 
     `answer_fn` must retrieve through `recorder`, so that `recorder.last` is this question's
-    retrieval. If it answers through `llm`, the LLM call's time and attempts are recorded.
+    retrieval.
     """
     rows = []
     for q in questions:
         progress(q.id)
         answerable = bool(q.evidence)
         recorder.last = None  # so a failure can't pick up the previous question's retrieval
-        if llm is not None:
-            llm.reset()
         with tracing.question_context(q.id):
             try:
                 result = answer_fn(q.question)
             except (LLMError, openai.OpenAIError) as error:
                 row = SuiteRow(q.id, q.type, answerable, None, error=str(error))
-                _record_timings(row, recorder, llm)
                 rows.append(row)
                 continue
             row = SuiteRow(q.id, q.type, answerable, result.status == "insufficient_context")
             row.breakdown = dict(result.confidence_breakdown)
-            _record_timings(row, recorder, llm)
             if answerable and recorder.last is not None:
                 score = score_question(q, recorder.last.chunks)
                 row.hit, row.rr = score.hit, score.rr
@@ -155,20 +110,11 @@ def run_retrieval_suite(
         with tracing.question_context(q.id):
             result = retriever.retrieve(q.question, mode, strategy)
         row = SuiteRow(q.id, q.type, answerable, None, retrieval_only=True)
-        row.timings = dict(result.timings)
         if answerable:
             score = score_question(q, result.chunks)
             row.hit, row.rr = score.hit, score.rr
         rows.append(row)
     return rows
-
-
-def _record_timings(row: SuiteRow, recorder: RecordingRetriever, llm: TimedLLM | None) -> None:
-    if recorder.last is not None:
-        row.timings = dict(recorder.last.timings)
-    if llm is not None and llm.seconds is not None:
-        row.timings["llm"] = llm.seconds
-        row.llm_attempts = llm.attempts
 
 
 def _judge_row(row: SuiteRow, q: Question, result: Answer, judge: Judge) -> None:
@@ -266,42 +212,6 @@ def render_gaps(rows: Sequence[SuiteRow]) -> str:
     )
 
 
-def percentile(values: Sequence[float], p: float) -> float:
-    """The nearest-rank percentile: the smallest value with at least `p`% of values at or below."""
-    if not values:
-        raise ValueError("no values")
-    ordered = sorted(values)
-    return ordered[max(math.ceil(p / 100 * len(ordered)) - 1, 0)]
-
-
-def timing_summary(rows: Sequence[SuiteRow]) -> dict[str, dict[str, float]]:
-    """p50 and p95 in milliseconds, and the count, for each stage that has timings."""
-    summary = {}
-    for stage in STAGES:
-        values = [r.timings[stage] * 1000 for r in rows if stage in r.timings]
-        if values:
-            summary[stage] = {
-                "n": len(values),
-                "p50_ms": percentile(values, 50),
-                "p95_ms": percentile(values, 95),
-            }
-    return summary
-
-
-def render_timings(rows: Sequence[SuiteRow], questions_cached: bool) -> str:
-    """The stage timings table, with notes on what the numbers include."""
-    out = ["| stage | n | p50 ms | p95 ms |", "|---|---|---|---|"]
-    for stage, s in timing_summary(rows).items():
-        out.append(f"| {stage} | {s['n']:.0f} | {s['p50_ms']:.1f} | {s['p95_ms']:.1f} |")
-    if questions_cached:
-        out.append("\n`embed` reads the question cache, so it is not API latency.")
-    called = [r for r in rows if r.llm_attempts is not None]
-    if called:
-        retried = sum(r.llm_attempts > 1 for r in called if r.llm_attempts is not None)
-        out.append(f"\nLLM calls retried: {retried} of {len(called)} (`llm` includes the retry).")
-    return "\n".join(out) + "\n"
-
-
 def write_suite(
     directory: Path,
     rows: Sequence[SuiteRow],
@@ -309,7 +219,7 @@ def write_suite(
     now: datetime | None = None,
     split: str | None = None,
 ) -> Path:
-    """Write `<timestamp>-suite.json` with the settings, totals, timings and per-question rows."""
+    """Write `<timestamp>-suite.json` with the settings, totals and per-question rows."""
     now = now or datetime.now()
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{now.strftime('%Y%m%d-%H%M%S')}-suite.json"
@@ -319,7 +229,6 @@ def write_suite(
         "split": split or "all",
         "retrieval_only": bool(rows) and all(r.retrieval_only for r in rows),
         "summary": summarize_rows(rows),
-        "timings": timing_summary(rows),
         "by_type": {
             kind: summarize_rows([r for r in rows if r.type == kind])
             for kind in sorted({r.type for r in rows})

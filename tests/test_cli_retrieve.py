@@ -153,10 +153,8 @@ def test_cli_rejects_an_empty_question(retriever, capsys) -> None:
 @pytest.mark.parametrize(
     ("flags", "message"),
     [
-        (["--sweep", "--split", "test"], "only the dev split"),
-        (["--diagnose", "--split", "test"], "only the dev split"),
         (["--split", "dev"], "--split works with --suite"),
-        (["--sweep", "--suite", "golden"], "choose one of"),
+        (["--label", "--suite", "golden"], "choose one of"),
         (["--label", "--retrieval-only"], "--retrieval-only doesn't apply"),
     ],
 )

@@ -13,15 +13,24 @@ LABEL_COUNT = 15
 MIN_EXACT_AGREEMENT = 0.8
 
 
-def pick_for_labelling(questions: Sequence[Question], count: int = LABEL_COUNT) -> list[Question]:
-    """`count` test-split questions, taking one type at a time so every type is covered."""
-    queues = [[q for q in questions if q.split == "test" and q.type == t] for t in QUESTION_TYPES]
+def pick_balanced(questions: Sequence[Question], count: int) -> list[Question]:
+    """`count` questions, taking one type at a time so every type is covered.
+
+    Within a type, questions keep their file order, so the same call picks the same
+    questions every time and runs of a small sample stay comparable.
+    """
+    queues = [[q for q in questions if q.type == t] for t in QUESTION_TYPES]
     picked: list[Question] = []
     while len(picked) < count and any(queues):
         for queue in queues:
             if queue and len(picked) < count:
                 picked.append(queue.pop(0))
     return picked
+
+
+def pick_for_labelling(questions: Sequence[Question], count: int = LABEL_COUNT) -> list[Question]:
+    """`count` test-split questions, covering every type."""
+    return pick_balanced([q for q in questions if q.split == "test"], count)
 
 
 def load_labels(path: Path) -> list[dict[str, Any]]:

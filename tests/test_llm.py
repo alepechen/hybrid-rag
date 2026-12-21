@@ -187,10 +187,3 @@ def test_from_config_passes_the_configured_timeout(
     LLM.from_config(config).complete("s", "u")
 
     assert (created["timeout"], created["max_retries"]) == (60.0, 0)
-
-
-def test_last_attempts_counts_the_retry(config_path: Path) -> None:
-    llm = make_llm(config_path, FakeClient(connection_error(), reply()))
-    assert llm.last_attempts == 0
-    llm.complete("rules", "question")
-    assert llm.last_attempts == 2
