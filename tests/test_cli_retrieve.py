@@ -154,8 +154,7 @@ def test_cli_rejects_an_empty_question(retriever, capsys) -> None:
     ("flags", "message"),
     [
         (["--split", "dev"], "--split works with --suite"),
-        (["--label", "--suite", "golden"], "choose one of"),
-        (["--label", "--retrieval-only"], "--retrieval-only doesn't apply"),
+        (["--validate", "--suite", "golden"], "--validate checks the question files"),
     ],
 )
 def test_eval_rejects_bad_flag_combinations(flags, message, capsys, config_path) -> None:

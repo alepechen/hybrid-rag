@@ -1,8 +1,9 @@
 """The golden-set suite (Task 9): retrieval, answer quality and refusals."""
 
+import itertools
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,10 +14,14 @@ from rag import tracing
 from rag.config import Config
 from rag.eval.judge import Judge, JudgeError, check_each_citation
 from rag.eval.metrics import K, score_question
-from rag.eval.questions import Question
+from rag.eval.questions import QUESTION_TYPES, Question
 from rag.generate.llm import LLMError
+from rag.ingest.embed import is_retryable
 from rag.models import Answer
 from rag.retrieve.pipeline import RetrievalResult
+
+# Questions that fail one after another point at a broken key, model or quota, not bad luck.
+MAX_CONSECUTIVE_FAILURES = 5
 
 
 @dataclass
@@ -39,12 +44,15 @@ class SuiteRow:
     citations_total: int = 0
     error: str | None = None
     retrieval_only: bool = False
-    # The answer's confidence parts and composite; empty for a refusal or a failed question.
-    breakdown: dict[str, float] = field(default_factory=dict)
+    # The generated text, kept in the results file so a person can read what was judged.
+    answer: str | None = None
 
 
 class RecordingRetriever:
-    """Wraps a retriever and keeps its latest result, so retrieval needs no second call."""
+    """Wraps a retriever and keeps its latest result, so retrieval needs no second call.
+
+    The suite makes a new one for each question, so no state is shared between questions.
+    """
 
     def __init__(self, retriever: Any) -> None:
         self._retriever = retriever
@@ -55,44 +63,94 @@ class RecordingRetriever:
         return self.last
 
 
+class SuiteAborted(Exception):
+    """Too many questions in a row failed: something is wrong that more questions won't fix."""
+
+
+def _per_question(error: Exception) -> bool:
+    """Whether a failed call is one question's problem rather than the whole run's.
+
+    A cut-off, filtered or empty reply and a judge reply that stays unusable belong to one
+    question. So does a temporary API error that is still there after the retry. A bad API
+    key, an unknown model or a malformed request would fail every question, so those stop
+    the run.
+    """
+    if isinstance(error, LLMError | JudgeError):
+        return True
+    return isinstance(error, openai.OpenAIError) and is_retryable(error)
+
+
 def run_suite(
     questions: Sequence[Question],
-    recorder: RecordingRetriever,
-    answer_fn: Callable[[str], Answer],
+    retriever: Any,
+    answer_fn: Callable[[str, Any], Answer],
     judge: Judge,
     progress: Callable[[str], None] = lambda message: None,
+    rows: list[SuiteRow] | None = None,
 ) -> list[SuiteRow]:
-    """Answer and judge every question. A failed LLM or judge call is recorded, not raised.
+    """Answer and judge every question. A failure that belongs to one question is recorded.
 
-    That includes API errors such as a timeout that persists after the retry, so one slow
-    call doesn't end a long run.
+    Each row is appended to `rows` as soon as it is done, so a caller that passes its own
+    list still has the finished rows if the run stops with an error.
 
-    `answer_fn` must retrieve through `recorder`, so that `recorder.last` is this question's
-    retrieval.
+    Errors that would fail every question (see `_per_question`) are raised, and so is
+    `SuiteAborted` after `MAX_CONSECUTIVE_FAILURES` failed questions in a row.
+
+    `answer_fn(question, retriever)` must retrieve through the retriever it is given: that is
+    a recording wrapper of `retriever`, made for this question alone, and its retrieval is
+    what gets scored.
     """
-    rows = []
+    rows = [] if rows is None else rows
+    in_a_row = 0
     for q in questions:
         progress(q.id)
-        answerable = bool(q.evidence)
-        recorder.last = None  # so a failure can't pick up the previous question's retrieval
         with tracing.question_context(q.id):
-            try:
-                result = answer_fn(q.question)
-            except (LLMError, openai.OpenAIError) as error:
-                row = SuiteRow(q.id, q.type, answerable, None, error=str(error))
-                rows.append(row)
-                continue
-            row = SuiteRow(q.id, q.type, answerable, result.status == "insufficient_context")
-            row.breakdown = dict(result.confidence_breakdown)
-            if answerable and recorder.last is not None:
-                score = score_question(q, recorder.last.chunks)
-                row.hit, row.rr = score.hit, score.rr
-            try:
-                _judge_row(row, q, result, judge)
-            except (LLMError, JudgeError, openai.OpenAIError) as error:
-                row.error = str(error)
+            row = _run_question(q, RecordingRetriever(retriever), answer_fn, judge)
         rows.append(row)
+        in_a_row = in_a_row + 1 if row.error else 0
+        if in_a_row >= MAX_CONSECUTIVE_FAILURES:
+            raise SuiteAborted(
+                f"{in_a_row} questions in a row failed, so the run was stopped. "
+                f"The last error: {row.error}"
+            )
     return rows
+
+
+def _run_question(
+    q: Question,
+    recorder: RecordingRetriever,
+    answer_fn: Callable[[str, Any], Answer],
+    judge: Judge,
+) -> SuiteRow:
+    answerable = bool(q.evidence)
+    try:
+        result = answer_fn(q.question, recorder)
+    except (LLMError, openai.OpenAIError) as error:
+        if not _per_question(error):
+            raise
+        row = SuiteRow(q.id, q.type, answerable, None, error=str(error))
+        _score_retrieval(row, q, recorder)  # retrieval ran before the LLM call failed
+        if isinstance(error, LLMError):
+            # A cut-off, filtered or empty reply is a bad answer, so it counts as wrong rather
+            # than dropping out of the average. A timeout says nothing about the answer.
+            row.correctness = 0
+        return row
+    row = SuiteRow(q.id, q.type, answerable, result.status == "insufficient_context")
+    row.answer = result.text
+    _score_retrieval(row, q, recorder)
+    try:
+        _judge_row(row, q, result, judge)
+    except (LLMError, JudgeError, openai.OpenAIError) as error:
+        if not _per_question(error):
+            raise
+        row.error = str(error)
+    return row
+
+
+def _score_retrieval(row: SuiteRow, q: Question, recorder: RecordingRetriever) -> None:
+    if q.evidence and recorder.last is not None:
+        score = score_question(q, recorder.last.chunks)
+        row.hit, row.rr = score.hit, score.rr
 
 
 def run_retrieval_suite(
@@ -134,7 +192,9 @@ def _mean(values: Sequence[float]) -> float | None:
 def summarize_rows(rows: Sequence[SuiteRow]) -> dict[str, Any]:
     """The suite's numbers for `rows`. A metric with nothing to average is `None`.
 
-    Retrieval-only rows count for hit@5 and MRR@5; the refusal counts use answered rows only.
+    Retrieval and correctness cover every row that has the score, including a question whose
+    answer failed: retrieval still ran, and a cut-off or filtered reply counts as correctness 0
+    (see `_run_question`). The refusal counts and citations use answered rows only.
     """
     done = [r for r in rows if r.retrieval_only or r.refused is not None]
     answered = [r for r in done if not r.retrieval_only]
@@ -146,9 +206,9 @@ def summarize_rows(rows: Sequence[SuiteRow]) -> dict[str, Any]:
     return {
         "questions": len(rows),
         "failed": len(rows) - len(done),
-        f"hit@{K}": _mean([r.hit for r in done if r.hit is not None]),
-        f"mrr@{K}": _mean([r.rr for r in done if r.rr is not None]),
-        "correctness": _mean([r.correctness for r in done if r.correctness is not None]),
+        f"hit@{K}": _mean([r.hit for r in rows if r.hit is not None]),
+        f"mrr@{K}": _mean([r.rr for r in rows if r.rr is not None]),
+        "correctness": _mean([r.correctness for r in rows if r.correctness is not None]),
         "faithfulness": _mean([r.faithful for r in done if r.faithful is not None]),
         "citation_accuracy": sum(r.citations_supported for r in done) / total if total else None,
         "correct_refusals": correct if answered else None,
@@ -183,33 +243,14 @@ def render_suite(rows: Sequence[SuiteRow], config: Config, split: str | None = N
     ]
     for name, summary in summaries.items():
         out.append(f"| {name} | " + " | ".join(cell(summary[c]) for c in columns) + " |")
-    if failed := [r.id for r in rows if (r.refused is None and not r.retrieval_only) or r.error]:
-        out += ["", f"Failed or only partly judged (left out of some averages): {failed}"]
+    if failed := [r.id for r in rows if r.error]:
+        out += [
+            "",
+            f"{len(failed)} of {len(rows)} questions had an error: {failed}. Their retrieval "
+            "scores count, but a question with no answer or no judge score is left out of the "
+            "other averages. A cut-off or filtered reply counts as correctness 0.",
+        ]
     return "\n".join(out) + "\n"
-
-
-def render_gaps(rows: Sequence[SuiteRow]) -> str:
-    """Mean confidence of correct answers minus incorrect ones: the composite and retrieval alone.
-
-    Correct means the judge scored 2. Only answered, judged rows count. Empty text if there
-    are no correct or no incorrect answers to compare.
-    """
-    answers = [r for r in rows if r.refused is False and r.correctness is not None]
-    answers = [r for r in answers if "composite" in r.breakdown and "retrieval" in r.breakdown]
-    right = [r for r in answers if r.correctness == 2]
-    wrong = [r for r in answers if r.correctness != 2]
-    if not right or not wrong:
-        return ""
-
-    def gap(part: str) -> float:
-        return sum(r.breakdown[part] for r in right) / len(right) - sum(
-            r.breakdown[part] for r in wrong
-        ) / len(wrong)
-
-    return (
-        f"Confidence gap, correct minus incorrect answers ({len(right)} and {len(wrong)}): "
-        f"composite {gap('composite'):.3f}, retrieval alone {gap('retrieval'):.3f}\n"
-    )
 
 
 def write_suite(
@@ -219,10 +260,14 @@ def write_suite(
     now: datetime | None = None,
     split: str | None = None,
 ) -> Path:
-    """Write `<timestamp>-suite.json` with the settings, totals and per-question rows."""
+    """Write `<timestamp>-<strategy>-<mode>-suite.json`: the settings, totals and every row.
+
+    The file is created exclusively, so a second run that starts in the same second gets
+    `-2` after the timestamp instead of overwriting the first.
+    """
     now = now or datetime.now()
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{now.strftime('%Y%m%d-%H%M%S')}-suite.json"
+    stem = f"{now.strftime('%Y%m%d-%H%M%S')}-{config.chunking.strategy}-{config.retrieval.mode}"
     raw = {
         "timestamp": now.isoformat(timespec="seconds"),
         "config": config.to_dict(),
@@ -235,5 +280,29 @@ def write_suite(
         },
         "questions": [asdict(r) for r in rows],
     }
-    path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
-    return path
+    text = json.dumps(raw, indent=2)
+    for attempt in itertools.count(1):
+        path = directory / (
+            f"{stem}-suite.json" if attempt == 1 else f"{stem}-{attempt}-suite.json"
+        )
+        try:
+            with path.open("x", encoding="utf-8") as file:
+                file.write(text)
+        except FileExistsError:
+            continue
+        return path
+    raise AssertionError("unreachable")
+
+
+def pick_balanced(questions: Sequence[Question], count: int) -> list[Question]:
+    """`count` questions, taking one type at a time so every type is covered.
+
+    Within a type, questions keep their file order, so the same call picks the same ones.
+    """
+    queues = [[q for q in questions if q.type == t] for t in QUESTION_TYPES]
+    picked: list[Question] = []
+    while len(picked) < count and any(queues):
+        for queue in queues:
+            if queue and len(picked) < count:
+                picked.append(queue.pop(0))
+    return picked

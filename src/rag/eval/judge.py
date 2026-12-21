@@ -27,6 +27,9 @@ Decide whether the cited block states or clearly implies what the sentence says.
 Reply with only this JSON: {"supported": true}"""
 
 
+RETRY_REMINDER = "Your last reply was not usable. Reply with only the JSON object, nothing else."
+
+
 class JudgeError(Exception):
     """The judge did not return the expected JSON, even after one retry."""
 
@@ -69,11 +72,18 @@ class Judge:
         return self._ask(CITATION, user, "supported")
 
     def _ask(self, system: str, user: str, key: str, allowed: Sequence[Any] = (True, False)) -> Any:
-        """Read `key` from the JSON reply. A reply with no valid value is asked for once more."""
-        for _ in range(2):
-            reply = self._llm.complete(system, user)
+        """Read `key` from the JSON reply. A reply with no valid value is asked for once more.
+
+        The second request ends with a reminder, because the same request at temperature 0
+        would usually get the same reply again.
+        """
+        for attempt in range(2):
+            prompt = user if attempt == 0 else f"{user}\n\n{RETRY_REMINDER}"
+            reply = self._llm.complete(system, prompt)
             try:
-                value = json.loads(reply[reply.index("{") : reply.rindex("}") + 1])[key]
+                # Decode the first object only, so text before or after it does not matter.
+                value, _ = json.JSONDecoder().raw_decode(reply[reply.index("{") :])
+                value = _coerce(value[key])
             except (ValueError, KeyError, TypeError):
                 continue
             # `True == 1` in Python, so compare types too: a boolean is not a 0-2 score.
@@ -82,10 +92,31 @@ class Judge:
         raise JudgeError(f"the judge did not return a valid {key!r} twice")
 
 
+def _coerce(value: Any) -> Any:
+    """Read `2.0` and `"2"` as 2, and `"true"` and `"false"` as booleans; leave the rest."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text.isdigit():
+            return int(text)
+        if text in ("true", "false"):
+            return text == "true"
+    return value
+
+
 def check_each_citation(result: Answer, judge: Judge) -> list[tuple[str, int, bool]]:
-    """Judge every (cited sentence, cited block) pair: `(sentence, number, supported)`."""
+    """Judge every (cited sentence, cited block) pair: `(sentence, number, supported)`.
+
+    A number with no source (such as `[0]` or `[9]`) is unsupported without asking the judge.
+    """
     return [
-        (s, n, judge.citation_supported(s, result.sources[n - 1].chunk.text))
+        (
+            s,
+            n,
+            1 <= n <= len(result.sources)
+            and judge.citation_supported(s, result.sources[n - 1].chunk.text),
+        )
         for s, numbers in cited_sentences(result.text)
         for n in numbers
     ]

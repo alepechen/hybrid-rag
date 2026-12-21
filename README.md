@@ -210,6 +210,7 @@ confidence: 1.00
 - **Why the fusion weights barely matter:** the reranker re-scores every candidate it is given and ignores the fused order. So `weight_dense` only changes the result when the reranker sees fewer candidates than the two searches return together (`rerank_candidates < k_dense + k_sparse`): the weights then decide which candidates are cut. With the defaults (10 + 10 candidates, `rerank_candidates: 20`), hybrid with reranking means "rerank the union of both lists", and the weights do nothing.
 - **Section cap:** `retrieval.max_per_section` (default `0`, off) keeps at most that many final chunks from one file section, or one PDF page for chunks without a section. Chunks with neither (all `fixed` Markdown chunks) are not capped, so the cap never becomes a per-file limit. It is applied after reranking the whole pool and before the cut to `final_k`, so it doesn't return fewer chunks than `final_k` when there are enough sections.
 - **Suite options:** `rag eval --suite golden --split dev|test` runs one split. `--retrieval-only` skips the answers and the judge.
+- **Judge model:** the judge runs on Cohere (`judge.model`, `COHERE_KEY`), a different provider from the Gemini generator. This reduces self-preference, the tendency of a model to rate its own answers higher, and keeps judge calls off the generator's quota. Its cost is a second API key. The judge is still an LLM that nobody has checked against hand scores, so read its numbers as a guide, not as ground truth.
 
 ### Tracing (Task 6)
 

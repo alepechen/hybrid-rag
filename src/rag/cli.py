@@ -75,14 +75,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument("--strategy", choices=STRATEGIES, help="chunking strategy for --suite")
     evaluate.add_argument("--mode", choices=MODES, help="retrieval mode for --suite")
-    evaluate.add_argument(
-        "--label", action="store_true", help="score generated answers by hand, to check the judge"
-    )
-    evaluate.add_argument(
-        "--judge-agreement",
-        action="store_true",
-        help="compare the judge's correctness scores with the labels from --label",
-    )
     return parser
 
 
@@ -363,45 +355,35 @@ def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
     return 0
 
 
+def _uses_golden_flags(args: argparse.Namespace) -> bool:
+    """Whether any flag of the golden-set commands is set. `--split` and `--limit` count even
+    without `--suite`, so that `_golden_action_problem` can reject them with a message."""
+    return bool(args.suite or args.split or args.limit is not None)
+
+
 def _golden_action_problem(args: argparse.Namespace) -> str | None:
     """Why the golden-set flags can't be combined as given, or `None` if they can."""
-    actions = [
-        name
-        for name in ("suite", "label", "judge_agreement")
-        if getattr(args, name)
-    ]
-    if len(actions) > 1:
-        return "choose one of --suite, --label, --judge-agreement"
+    if args.validate and args.suite:
+        return "--validate checks the question files; it can't be combined with --suite"
     if args.split and not args.suite:
         return "--split works with --suite"
     if args.limit is not None and args.limit < 1:
         return "--limit must be at least 1"
-    if args.limit is not None and (args.label or args.judge_agreement):
-        return "--limit doesn't apply to --label or --judge-agreement"
     if args.limit is not None and not args.suite:
         return "--limit works with --suite"
-    if args.retrieval_only and (args.label or args.judge_agreement):
-        return "--retrieval-only doesn't apply to --label or --judge-agreement"
     return None
 
 
 def _eval_golden(config: Config, args: argparse.Namespace) -> int:
-    """`rag eval --suite golden | --label | --judge-agreement`."""
+    """`rag eval --suite golden`."""
     import openai
 
     from rag.eval.judge import Judge, JudgeError
-    from rag.eval.labels import (
-        MIN_EXACT_AGREEMENT,
-        collect_labels,
-        judge_agreement,
-        load_labels,
-        pick_balanced,
-        pick_for_labelling,
-    )
     from rag.eval.questions import golden_problems, load_questions
     from rag.eval.suite import (
-        RecordingRetriever,
-        render_gaps,
+        SuiteAborted,
+        SuiteRow,
+        pick_balanced,
         render_suite,
         run_retrieval_suite,
         run_suite,
@@ -416,7 +398,7 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
         print(f"error: {problem}", file=sys.stderr)
         return 1
     eval_dir = config.paths.docs_dir.parent.parent / "eval"
-    golden, labels_path = eval_dir / "golden.yaml", eval_dir / "human_labels.yaml"
+    golden = eval_dir / "golden.yaml"
     problems = golden_problems(golden, eval_dir / "questions.yaml", config.paths.docs_dir)
     for problem in problems:
         print(problem, file=sys.stderr)
@@ -442,61 +424,58 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
         print(f"  {message}", file=sys.stderr)
 
     strategy, mode = config.chunking.strategy, config.retrieval.mode
+    # Two runs with other settings that start in the same second still get separate sessions.
+    session = f"{started.strftime('%Y%m%d-%H%M%S')}-{strategy}-{mode}"
+    rows: list[SuiteRow] = []  # filled as questions finish, so a stopped run can still be saved
+    failure: str | None = None
     try:
-        if args.judge_agreement:
-            labels = load_labels(labels_path)
-            if not labels:
-                print(f"error: no labels in {labels_path}; run `rag eval --label`", file=sys.stderr)
-                return 1
-            exact, count = judge_agreement(labels, questions, Judge.from_config(config))
-            print(f"The judge matches your score on {exact:.0%} of {count} answers.")
-            if exact < MIN_EXACT_AGREEMENT:
-                print(f"Below {MIN_EXACT_AGREEMENT:.0%}: don't report judge scores yet.")
-            return 0
         if args.suite and args.retrieval_only:
-            tracing.set_run("eval", session_id=started.strftime("%Y%m%d-%H%M%S"))
+            tracing.set_run("eval", session_id=session)
             with Retriever(config) as retriever:
                 rows = run_retrieval_suite(questions, retriever, mode, strategy, progress)
             print(render_suite(rows, config, split))
             saved = write_suite(eval_dir / "results", rows, config, now=started, split=split)
             print(f"Saved {saved}", file=sys.stderr)
             return 0
+        # Both keys are needed, so check them now and not after the first answer is paid for.
+        config.require_api_key(config.generation.api_key_env)
+        config.require_api_key(config.judge.api_key_env)
         with Retriever(config) as retriever:
-            recorder = RecordingRetriever(retriever)
             llm = LLM.from_config(config)
-            if args.label:
-                chosen = pick_for_labelling(questions)
-                added = collect_labels(
-                    labels_path,
-                    chosen,
-                    lambda question: answer(question, config, recorder, llm).text,
-                )
-                print(f"Saved {added} new label(s) to {labels_path}")
-                return 0
-            tracing.set_run("eval", session_id=started.strftime("%Y%m%d-%H%M%S"))
-            rows = run_suite(
+            tracing.set_run("eval", session_id=session)
+            run_suite(
                 questions,
-                recorder,
-                lambda question: answer(question, config, recorder, llm),
+                retriever,
+                lambda question, recording: answer(question, config, recording, llm),
                 Judge.from_config(config),
                 progress,
+                rows,
             )
     except (
         ConfigError,
         CollectionNotFoundError,
+        SuiteAborted,
         LLMError,
         JudgeError,
         openai.OpenAIError,
         OSError,
         RuntimeError,
     ) as error:
-        print(f"error: {error}", file=sys.stderr)
+        failure = str(error)
+    except KeyboardInterrupt:
+        failure = "interrupted"
+    if rows:
+        print(render_suite(rows, config, split))
+        saved = write_suite(eval_dir / "results", rows, config, now=started, split=split)
+        print(
+            f"Saved {saved}" + (" (partial: the run stopped early)" if failure else ""),
+            file=sys.stderr,
+        )
+    if failure:
+        print(f"error: {failure}", file=sys.stderr)
         return 1
-    print(render_suite(rows, config, split))
-    print(render_gaps(rows))
-    saved = write_suite(eval_dir / "results", rows, config, now=started, split=split)
-    print(f"Saved {saved}", file=sys.stderr)
-    return 0
+    # A failed question is left out of some averages, so the run does not count as clean.
+    return 1 if any(row.error for row in rows) else 0
 
 
 def _print_retrieval(config: Config, retriever: "Retriever", question: str, debug: bool) -> None:
@@ -543,13 +522,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 verify=args.verify,
                 as_json=args.json,
             )
-        if args.command == "eval" and (
-            args.suite
-            or args.label
-            or args.judge_agreement
-            or args.split  # rejected there: --split needs --suite
-            or args.limit is not None  # likewise: --limit needs --suite
-        ):
+        if args.command == "eval" and _uses_golden_flags(args):
             return _eval_golden(config, args)
         if args.command == "eval":
             return _eval(config, validate_only=args.validate, retrieval_only=args.retrieval_only)

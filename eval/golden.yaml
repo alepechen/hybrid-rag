@@ -285,7 +285,7 @@
     - source: opentelemetry.md
       contains: "for HTTP request traces, metrics, and logs"
   reference_answer: "Traces, metrics and logs for HTTP requests (WebSocket connections provide traces and logs). A monitoring service has to be configured to receive them."
-  split: dev
+  split: test
 
 - id: q30
   type: keyword
@@ -419,7 +419,7 @@
     - source: advanced-dependencies.md
       contains: "In version 0.121.0, FastAPI added support for"
   reference_answer: "Dataclasses, yes: they are available since 0.67.0. Depends(scope=\"function\") no: support was added in 0.121.0."
-  split: dev
+  split: test
 
 # unanswerable: near misses that sound in scope
 - id: q43
@@ -438,7 +438,7 @@
   type: unanswerable
   question: "How do I set the SameSite attribute on a response cookie?"
   reference_answer: "The documents show how to set cookies but don't cover SameSite. The system should refuse."
-  split: test
+  split: dev
 
 - id: q46
   type: unanswerable
@@ -468,7 +468,7 @@
     - source: advanced-dependencies.md
       contains: "Limit dependency concurrency"
   reference_answer: "Ambiguous. It could mean a request body size limit (max_body_size), form limits (max_fields, max_files, max_part_size) or a dependency concurrency limit. A good answer names these readings or asks which is meant."
-  split: test
+  split: dev
 
 - id: q50
   type: ambiguous

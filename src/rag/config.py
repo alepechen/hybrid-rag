@@ -272,12 +272,8 @@ def load_config(path: str | Path = "config.yaml") -> Config:
     langfuse_env = {
         name: v for name in LANGFUSE_VARS if (v := os.environ.get(name) or dotenv.get(name))
     }
-    other_vars = {
-        sections[name].api_key_env for name in ("generation", "judge")
-    } - {API_KEY_VAR}
-    extra_keys = {
-        name: v for name in other_vars if (v := os.environ.get(name) or dotenv.get(name))
-    }
+    other_vars = {sections[name].api_key_env for name in ("generation", "judge")} - {API_KEY_VAR}
+    extra_keys = {name: v for name in other_vars if (v := os.environ.get(name) or dotenv.get(name))}
     config = Config(
         **sections, api_key=api_key or None, extra_keys=extra_keys, langfuse_env=langfuse_env
     )

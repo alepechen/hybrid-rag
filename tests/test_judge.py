@@ -86,3 +86,28 @@ def test_from_config_uses_the_judge_model(config_path: Path) -> None:
     assert config.judge.model != config.generation.model
     settings = Judge.from_config(config)._llm.settings
     assert (settings.model, settings.temperature) == (config.judge.model, 0)
+
+
+@pytest.mark.parametrize(
+    "reply", ['{"score": "2"}', '{"score": 2.0}', 'Sure: {"score": 2} Done {x}']
+)
+def test_near_miss_replies_are_read_without_a_retry(reply: str) -> None:
+    llm = FakeLLM(reply)
+    assert Judge(llm).correctness("q", "ref", "ans") == 2
+    assert len(llm.calls) == 1
+
+
+def test_the_retry_asks_for_only_the_json() -> None:
+    llm = FakeLLM("nope", '{"score": 1}')
+    assert Judge(llm).correctness("q", "ref", "ans") == 1
+    first, second = llm.calls[0][1], llm.calls[1][1]
+    assert second.startswith(first) and "only the JSON" in second and "only the JSON" not in first
+
+
+def test_a_citation_with_no_source_is_unsupported_without_asking_the_judge() -> None:
+    from rag.eval.judge import check_each_citation
+
+    llm = FakeLLM('{"supported": true}')
+    checked = check_each_citation(_answer("Real [1]. Missing [9]. Zero [0]."), Judge(llm))
+    assert [(n, ok) for _, n, ok in checked] == [(1, True), (9, False), (0, False)]
+    assert len(llm.calls) == 1

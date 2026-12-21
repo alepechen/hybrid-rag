@@ -43,7 +43,7 @@ generation:
   request_timeout: 60 # seconds to wait for one LLM request (also the judge's) before retrying
 judge:
   model: command-a-plus-05-2026
-  max_tokens: 1500 # faithfulness lists every claim, so it needs more room than an answer
+  max_tokens: 1500 # room for one judge reply: the JSON, plus any thinking before it
   reasoning_effort: omit # omit (not sent) | none | low | medium | high
   base_url: https://api.cohere.ai/compatibility/v1
   api_key_env: COHERE_KEY
