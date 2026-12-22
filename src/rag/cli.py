@@ -65,9 +65,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--suite", choices=["golden"], help="run the golden set with the judge (many LLM calls)"
     )
     evaluate.add_argument(
-        "--split", choices=["dev", "test"], help="run --suite on one split of the golden set"
-    )
-    evaluate.add_argument(
         "--limit",
         type=int,
         metavar="N",
@@ -356,17 +353,15 @@ def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
 
 
 def _uses_golden_flags(args: argparse.Namespace) -> bool:
-    """Whether any flag of the golden-set commands is set. `--split` and `--limit` count even
-    without `--suite`, so that `_golden_action_problem` can reject them with a message."""
-    return bool(args.suite or args.split or args.limit is not None)
+    """Whether a golden-set flag is set. `--limit` counts even without `--suite`, so that
+    `_golden_action_problem` can reject it with a message."""
+    return bool(args.suite or args.limit is not None)
 
 
 def _golden_action_problem(args: argparse.Namespace) -> str | None:
     """Why the golden-set flags can't be combined as given, or `None` if they can."""
     if args.validate and args.suite:
         return "--validate checks the question files; it can't be combined with --suite"
-    if args.split and not args.suite:
-        return "--split works with --suite"
     if args.limit is not None and args.limit < 1:
         return "--limit must be at least 1"
     if args.limit is not None and not args.suite:
@@ -405,19 +400,12 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
     if problems:
         return 1
     questions = load_questions(golden, golden=True)
-    split = args.split
-    if split:
-        questions = [q for q in questions if q.split == split]
-        if not questions:
-            print(f"error: {golden} has no {split} questions", file=sys.stderr)
-            return 1
+    sample = None
     if args.limit is not None and args.limit < len(questions):
         total = len(questions)
         questions = pick_balanced(questions, args.limit)
-        # The label shows in the table and the saved file, so a sample isn't read as the full set.
-        split = f"{split or 'all'} (sample of {len(questions)} of {total})"
-        if not args.split:
-            print("note: the sample mixes dev and test; report only test numbers", file=sys.stderr)
+        # Shown in the table and the saved file, so a sample isn't read as the full set.
+        sample = f"sample of {len(questions)} of {total}"
     started = datetime.now()
 
     def progress(message: str) -> None:
@@ -433,8 +421,8 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
             tracing.set_run("eval", session_id=session)
             with Retriever(config) as retriever:
                 rows = run_retrieval_suite(questions, retriever, mode, strategy, progress)
-            print(render_suite(rows, config, split))
-            saved = write_suite(eval_dir / "results", rows, config, now=started, split=split)
+            print(render_suite(rows, config, sample))
+            saved = write_suite(eval_dir / "results", rows, config, now=started, sample=sample)
             print(f"Saved {saved}", file=sys.stderr)
             return 0
         # Both keys are needed, so check them now and not after the first answer is paid for.
@@ -465,8 +453,8 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         failure = "interrupted"
     if rows:
-        print(render_suite(rows, config, split))
-        saved = write_suite(eval_dir / "results", rows, config, now=started, split=split)
+        print(render_suite(rows, config, sample))
+        saved = write_suite(eval_dir / "results", rows, config, now=started, sample=sample)
         print(
             f"Saved {saved}" + (" (partial: the run stopped early)" if failure else ""),
             file=sys.stderr,

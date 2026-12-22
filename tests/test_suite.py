@@ -41,9 +41,9 @@ class ScriptedJudge(Judge):
         return self.supported
 
 
-def question(id: str, kind: str, answerable: bool = True, split: str = "test") -> Question:
+def question(id: str, kind: str, answerable: bool = True) -> Question:
     evidence = [Evidence("a.md", "timeout is 30")] if answerable else []
-    return Question(id, kind, f"question {id}", evidence, "reference", split)
+    return Question(id, kind, f"question {id}", evidence, "reference")
 
 
 def test_suite_scores_answers_and_refusals() -> None:
@@ -130,8 +130,8 @@ def test_retrieval_only_render_shows_retrieval_columns(config_path: Path) -> Non
     from rag.eval.suite import render_suite, run_retrieval_suite
 
     rows = run_retrieval_suite([question("q1", "lookup")], FakeRetriever(), "hybrid", "headers")
-    table = render_suite(rows, load_config(config_path), "test")
-    assert "split test / retrieval only" in table
+    table = render_suite(rows, load_config(config_path), "sample of 1 of 53")
+    assert "sample of 1 of 53 / retrieval only" in table
     assert "correctness" not in table and "Failed" not in table
 
 

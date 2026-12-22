@@ -216,7 +216,7 @@ def summarize_rows(rows: Sequence[SuiteRow]) -> dict[str, Any]:
     }
 
 
-def render_suite(rows: Sequence[SuiteRow], config: Config, split: str | None = None) -> str:
+def render_suite(rows: Sequence[SuiteRow], config: Config, sample: str | None = None) -> str:
     """The overall numbers, then one row per question type."""
 
     def cell(value: Any) -> str:
@@ -235,7 +235,7 @@ def render_suite(rows: Sequence[SuiteRow], config: Config, split: str | None = N
     out = [
         f"Settings: {config.chunking.strategy} / {config.retrieval.mode} / "
         f"rerank {'on' if config.retrieval.use_reranker else 'off'} / "
-        f"split {split or 'all'}" + (" / retrieval only" if retrieval_only else ""),
+        f"{sample or 'all questions'}" + (" / retrieval only" if retrieval_only else ""),
         "" if retrieval_only else "Correctness is the mean of the judge's 0-2 score.",
         "",
         "| type | " + " | ".join(columns) + " |",
@@ -258,7 +258,7 @@ def write_suite(
     rows: Sequence[SuiteRow],
     config: Config,
     now: datetime | None = None,
-    split: str | None = None,
+    sample: str | None = None,
 ) -> Path:
     """Write `<timestamp>-<strategy>-<mode>-suite.json`: the settings, totals and every row.
 
@@ -271,7 +271,7 @@ def write_suite(
     raw = {
         "timestamp": now.isoformat(timespec="seconds"),
         "config": config.to_dict(),
-        "split": split or "all",
+        "questions_run": sample or "all",
         "retrieval_only": bool(rows) and all(r.retrieval_only for r in rows),
         "summary": summarize_rows(rows),
         "by_type": {

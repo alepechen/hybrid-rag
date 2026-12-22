@@ -153,7 +153,7 @@ def test_cli_rejects_an_empty_question(retriever, capsys) -> None:
 @pytest.mark.parametrize(
     ("flags", "message"),
     [
-        (["--split", "dev"], "--split works with --suite"),
+        (["--limit", "5"], "--limit works with --suite"),
         (["--validate", "--suite", "golden"], "--validate checks the question files"),
     ],
 )

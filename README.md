@@ -16,10 +16,10 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 | 7. Chunking and dedup       | Semantic chunker, near-duplicate removal (no processed copies) | Implemented; not yet run on the corpus  |
 | 8. Citation check           | Deterministic `[n]` check, cited sources, eval warnings       | Implemented; manual check pending       |
 | Confidence scorer           | Composite of retrieval, citation coverage and completeness    | Implemented; weights untuned            |
-| 9. Golden set (part 1)      | `eval/golden.yaml`: 34 of about 50 questions, with splits     | Partly done; needs your questions       |
+| 9. Golden set (part 1)      | `eval/golden.yaml`: 53 questions with reference answers       | Partly done; needs your questions       |
 | 12. API                     | FastAPI service, `rag ask --json`; no tests yet, by choice    | Implemented; manual check pending       |
 | 13. Dashboard               | Dropped: the judge suite and `--debug` cover it               | Dropped                                 |
-| 10. Retrieval tuning        | Section cap (`max_per_section`) and suite splits | Built; sweep, diagnose and stage timings removed |
+| 10. Retrieval tuning        | Section cap (`max_per_section`) and `--retrieval-only` | Built; sweep, diagnose and stage timings removed |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
 
@@ -148,7 +148,7 @@ A refusal now says what it found, what is missing and where to look. `Answer.ref
 
 ### Golden set (Task 9, part 1)
 
-[`eval/golden.yaml`](eval/golden.yaml) is the larger evaluation set. It holds the 15 original questions, unchanged, and 19 drafted ones. Every question has a `reference_answer` and a `split` (`dev` or `test`).
+[`eval/golden.yaml`](eval/golden.yaml) is the larger evaluation set. It holds the 15 original questions, unchanged, and 19 drafted ones. Every question has a `reference_answer`.
 
 | Type            | Now | Target | Written by                              |
 | --------------- | --- | ------ | --------------------------------------- |
@@ -161,7 +161,7 @@ A refusal now says what it found, what is missing and where to look. `Answer.ref
 
 - **Splits:** 7 of the 34 questions are `dev` (about 20%), spread across the types that have enough questions. Tuning in Tasks 10 and 11 should use `dev` only, and results should be reported on `test`.
 - **New types:** `multi_hop` needs evidence from at least 2 different files. `ambiguous` needs evidence and states the expected behaviour in its `reference_answer`.
-- **Validation:** `rag eval --validate` checks both files. For the golden set it also checks that every phrase is in its file, that each question has a reference answer and a split, that the 15 originals are unchanged, that a type with 5 or more questions has both splits, and that dev is 10–30% once there are 20 or more questions.
+- **Validation:** `rag eval --validate` checks both files. For the golden set it also checks that every phrase is in its file, that each question has a reference answer, and that the 15 originals are unchanged.
 - **Keyword questions:** the drafted ones use identifiers that appear in several files (`StreamingResponse`, `media_type`, `jsonable_encoder`, `status_code`, `response_class`), so BM25 has to pick the right one. The relevance rule counts only the one labelled file, so a chunk from another file that also answers the question is scored as a miss.
 - **Not yet used:** `rag eval` still scores `questions.yaml`. The golden set is run by the Task 9 suite, which isn't built yet.
 
@@ -209,7 +209,7 @@ confidence: 1.00
 
 - **Why the fusion weights barely matter:** the reranker re-scores every candidate it is given and ignores the fused order. So `weight_dense` only changes the result when the reranker sees fewer candidates than the two searches return together (`rerank_candidates < k_dense + k_sparse`): the weights then decide which candidates are cut. With the defaults (10 + 10 candidates, `rerank_candidates: 20`), hybrid with reranking means "rerank the union of both lists", and the weights do nothing.
 - **Section cap:** `retrieval.max_per_section` (default `0`, off) keeps at most that many final chunks from one file section, or one PDF page for chunks without a section. Chunks with neither (all `fixed` Markdown chunks) are not capped, so the cap never becomes a per-file limit. It is applied after reranking the whole pool and before the cut to `final_k`, so it doesn't return fewer chunks than `final_k` when there are enough sections.
-- **Suite options:** `rag eval --suite golden --split dev|test` runs one split. `--retrieval-only` skips the answers and the judge.
+- **Suite options:** `--limit N` runs a sample of N questions spread over the types. `--retrieval-only` skips the answers and the judge.
 - **Judge model:** the judge runs on Cohere (`judge.model`, `COHERE_KEY`), a different provider from the Gemini generator. This reduces self-preference, the tendency of a model to rate its own answers higher, and keeps judge calls off the generator's quota. Its cost is a second API key. The judge is still an LLM that nobody has checked against hand scores, so read its numbers as a guide, not as ground truth.
 
 ### Tracing (Task 6)
