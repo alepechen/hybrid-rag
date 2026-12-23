@@ -4,22 +4,22 @@ A small retrieval-augmented generation (RAG) system that answers questions about
 
 ## Status
 
-| Task                        | Scope                                                         | Status                                  |
-| --------------------------- | ------------------------------------------------------------- | --------------------------------------- |
-| 0. Setup                    | Package, config, shared models, CLI                           | Done                                    |
-| 1. Ingestion                | Loaders, two chunkers, dedup, cached embeddings, Chroma index | Done                                    |
-| 2. Retrieval                | Dense, BM25, weighted RRF, cross-encoder reranker             | Done                                    |
-| 3. Generation               | Confidence gate, grounded prompt, LLM call, `rag ask` output  | Implemented; final manual check pending |
-| 4. Evaluation               | 15-question retrieval and end-to-end eval                     | Retrieval eval done; end-to-end not run |
-| 5. README and stretch goals | Final write-up with results                                   | Not started                             |
-| 6. Tracing                  | Optional Langfuse traces: spans, tokens, grouping, trace link | Implemented; manual check pending       |
-| 7. Chunking and dedup       | Semantic chunker, near-duplicate removal (no processed copies) | Implemented; not yet run on the corpus  |
-| 8. Citation check           | Deterministic `[n]` check, cited sources, eval warnings       | Implemented; manual check pending       |
-| Confidence scorer           | Composite of retrieval, citation coverage and completeness    | Implemented; weights untuned            |
-| 9. Golden set (part 1)      | `eval/golden.yaml`: 53 questions with reference answers       | Partly done; needs your questions       |
-| 12. API                     | FastAPI service, `rag ask --json`; no tests yet, by choice    | Implemented; manual check pending       |
-| 13. Dashboard               | Dropped: the judge suite and `--debug` cover it               | Dropped                                 |
-| 10. Retrieval tuning        | Section cap (`max_per_section`) and `--retrieval-only` | Built; sweep, diagnose and stage timings removed |
+| Task                        | Scope                                                          | Status                                           |
+| --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ |
+| 0. Setup                    | Package, config, shared models, CLI                            | Done                                             |
+| 1. Ingestion                | Loaders, two chunkers, dedup, cached embeddings, Chroma index  | Done                                             |
+| 2. Retrieval                | Dense, BM25, weighted RRF, cross-encoder reranker              | Done                                             |
+| 3. Generation               | Confidence gate, grounded prompt, LLM call, `rag ask` output   | Implemented; final manual check pending          |
+| 4. Evaluation               | 15-question retrieval and end-to-end eval                      | Retrieval eval done; end-to-end not run          |
+| 5. README and stretch goals | Final write-up with results                                    | Not started                                      |
+| 6. Tracing                  | Optional Langfuse traces: spans, tokens, grouping, trace link  | Implemented; manual check pending                |
+| 7. Chunking and dedup       | Semantic chunker, near-duplicate removal (no processed copies) | Implemented; not yet run on the corpus           |
+| 8. Citation check           | Deterministic `[n]` check, cited sources, eval warnings        | Implemented; manual check pending                |
+| Confidence scorer           | Composite of retrieval, citation coverage and completeness     | Implemented; weights untuned                     |
+| 9. Golden set (part 1)      | `eval/golden.yaml`: 53 questions with reference answers        | Partly done; needs your questions                |
+| 12. API                     | FastAPI service, `rag ask --json`; no tests yet, by choice     | Implemented; manual check pending                |
+| 13. Dashboard               | Dropped: the judge suite and `--debug` cover it                | Dropped                                          |
+| 10. Retrieval tuning        | Section cap (`max_per_section`) and `--retrieval-only`         | Built; sweep, diagnose and stage timings removed |
 
 The pending Task 3 check is a run of three questions (a direct lookup, an exact config key and one the documents can't answer) against an up-to-date index.
 
@@ -50,21 +50,21 @@ docker run -p 8000:8000 -e GEMINI_KEY=... \
 
 The image holds the corpus and the reranker, but not the index: ingest once with `docker exec <container> rag ingest --strategy headers` (and the other strategies), or upload files through `/v1/ingest`. The volumes keep the index and the embedding cache between runs.
 
-| Command                                            | What it does                                         |
-| -------------------------------------------------- | ---------------------------------------------------- |
-| `rag ingest [--strategy fixed\|headers\|semantic] [--reset]` | Indexes the files in `data/docs/`                    |
-| `rag ask "..."`                                    | Prints an answer, its sources and a confidence value |
-| `rag ask "..." --retrieve-only`                    | Shows the retrieved chunks without calling the LLM   |
-| `rag ask "..." --debug`                            | Also shows how each retrieval step ranked the chunks |
-| `rag ask "..." --mode hybrid\|dense\|sparse`       | Chooses the retrieval mode                           |
-| `rag ask "..." --strategy fixed\|headers\|semantic` | Chooses which collection to search                   |
-| `rag ask "..." --no-rerank`                        | Skips the reranker model; no retrieval confidence    |
-| `rag eval --retrieval-only`                        | Scores retrieval on the 15 questions; no LLM calls   |
-| `rag eval`                                         | Also runs the end-to-end pass (about 15 LLM calls)   |
-| `rag ask "..." --json`                             | Prints the answer as JSON (same format as the API)   |
-| `make api`                                         | Starts the API on port 8000; OpenAPI docs at `/docs` |
-| `rag eval --suite golden --limit 10` | Runs 10 questions spread over the types, to stay under API rate limits |
-| `rag eval --validate`                              | Checks both question files against the documents     |
+| Command                                                      | What it does                                                           |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| `rag ingest [--strategy fixed\|headers\|semantic] [--reset]` | Indexes the files in `data/docs/`                                      |
+| `rag ask "..."`                                              | Prints an answer, its sources and a confidence value                   |
+| `rag ask "..." --retrieve-only`                              | Shows the retrieved chunks without calling the LLM                     |
+| `rag ask "..." --debug`                                      | Also shows how each retrieval step ranked the chunks                   |
+| `rag ask "..." --mode hybrid\|dense\|sparse`                 | Chooses the retrieval mode                                             |
+| `rag ask "..." --strategy fixed\|headers\|semantic`          | Chooses which collection to search                                     |
+| `rag ask "..." --no-rerank`                                  | Skips the reranker model; no retrieval confidence                      |
+| `rag eval --retrieval-only`                                  | Scores retrieval on the 15 questions; no LLM calls                     |
+| `rag eval`                                                   | Also runs the end-to-end pass (about 15 LLM calls)                     |
+| `rag ask "..." --json`                                       | Prints the answer as JSON (same format as the API)                     |
+| `make api`                                                   | Starts the API on port 8000; OpenAPI docs at `/docs`                   |
+| `rag eval --suite golden --limit 10`                         | Runs 10 questions spread over the types, to stay under API rate limits |
+| `rag eval --validate`                                        | Checks both question files against the documents                       |
 
 Tunable settings, such as chunk sizes, k values, model names and thresholds, are in [`config.yaml`](config.yaml).
 
@@ -235,13 +235,13 @@ Tracing is optional. Without Langfuse keys, nothing is sent, nothing connects to
 
 **Cost.** Token counts and latency show up with no extra setup. Cost shows up only if Langfuse has a price for the model. If a trace shows tokens but no cost, add a model definition in Langfuse under Project settings > Models > Add model definition:
 
-| Field         | Value                                                                       |
-| ------------- | --------------------------------------------------------------------------- |
-| Model name    | `gemini-3.8-flash` (the value of `generation.model`)                        |
-| Match pattern | `(?i)^gemini-3\.8-flash$` (it must match that exact string)                 |
-| Input price   | `0.00` USD per 1M tokens (placeholder: the free tier is not billed)         |
+| Field         | Value                                                                        |
+| ------------- | ---------------------------------------------------------------------------- |
+| Model name    | `gemini-3.8-flash` (the value of `generation.model`)                         |
+| Match pattern | `(?i)^gemini-3\.8-flash$` (it must match that exact string)                  |
+| Input price   | `0.00` USD per 1M tokens (placeholder: the free tier is not billed)          |
 | Output price  | `0.00` USD per 1M tokens (placeholder; thinking tokens are priced as output) |
-| Tokenizer     | None. The API reports its own token counts                                  |
+| Tokenizer     | None. The API reports its own token counts                                   |
 
 Replace the placeholders with the prices on Google's pricing page if you move to a paid tier. A new definition applies only to traces created after it. If you change `generation.model`, update the match pattern too.
 
@@ -287,6 +287,42 @@ What the numbers show:
 - **Hybrid** does not beat dense or sparse search on this corpus, and I haven't shown the expected advantage on `keyword` questions. The corpus is small (154 and 189 chunks) and the keyword questions are easy.
 - **`headers` vs `fixed`:** `headers` has the higher MRR when the reranker is on (0.73 against 0.62–0.66), and a steadier hit@5 (0.85 in every mode, while `fixed` ranges from 0.77 to 0.92).
 - **`multi_section`** questions mostly fail. For both, the first evidence item is found at rank 3 and the second isn't in the top 5.
+
+### Chunking strategies on the golden set
+
+All three strategies were run on the 53-question golden set (45 answerable), retrieval only, with hybrid search, the reranker on and `final_k: 5`. Only `chunking.strategy` changes between runs (`rag eval --suite golden --strategy <name> --retrieval-only`).
+
+- **hit@5:** all of a question's evidence is in the top 5.
+- **recall@5:** the share of evidence items found, so partial credit.
+- **precision@5:** the share of the 5 chunks that match an evidence item.
+- **MRR@5:** the reciprocal rank at which all evidence has been seen.
+
+| strategy | hit@5    | recall@5 | precision@5 | MRR@5    | top-5 size (chars) |
+| -------- | -------- | -------- | ----------- | -------- | ------------------ |
+| fixed    | **0.84** | **0.89** | **0.24**    | 0.61     | 3,960              |
+| headers  | 0.78     | 0.87     | 0.22        | **0.63** | 2,930              |
+| semantic | 0.76     | 0.84     | 0.21        | 0.57     | 3,410              |
+
+| type (n)          | hit@5 fixed / headers / semantic | MRR@5 fixed / headers / semantic |
+| ----------------- | -------------------------------- | -------------------------------- |
+| lookup (20)       | 1.00 / 0.95 / 0.95               | 0.79 / **0.86** / 0.76           |
+| keyword (10)      | 0.90 / **1.00** / 0.90           | 0.85 / **0.90** / 0.83           |
+| multi_hop (8)     | **0.75** / 0.50 / 0.50           | **0.29** / 0.22 / 0.17           |
+| ambiguous (5)     | 0.40 / 0.40 / 0.40               | 0.17 / 0.11 / 0.17               |
+| multi_section (2) | 0.50 / 0.00 / 0.00               | 0.10 / 0.00 / 0.00               |
+
+- **Fixed finds the most evidence, and headers ranks it best.** On single-fact questions (lookup and keyword, 30 questions) the strategies are within one question of each other on hit@5. Headers puts the answer higher (MRR 0.86 against 0.79 on lookup) and sends about 25% less text to the LLM.
+- **Why headers ranks higher: one chunk, one topic.** A headers chunk covers one section, so everything in it is about the same thing, and the reranker scores it cleanly. A fixed window cuts across sections and carries unrelated neighbouring text, which dilutes its score. In 4 lookup questions (q01, q22, q26, q28) headers ranks the evidence first and fixed ranks it second.
+- **Why headers wins on keywords: the heading is indexed.** Before BM25 indexing and embedding, each chunk gets `file | header path` in front of its text, and only headers chunks have a header path. Exact identifiers usually appear in a heading as well as in the text under it, so a headers chunk matches the term twice in the same place. Headers finds 10 of 10 keyword questions (MRR 0.90). q07 is found only by headers.
+- **The hit@5 gap is mostly the all-or-nothing rule.** Fixed's lead of 3 questions comes from multi-file questions (q12, q36, q42), and headers finds one of the two evidence items in each. Recall separates the two strategies by only 0.02. In each of these questions, chunks from one file fill most of the top 5 and push out the second file's evidence. Two explanations were tested and rejected:
+  - **Fixed windows spanning section boundaries.** A smoke test suggested this, but all three questions need evidence from two different _files_, and no chunk spans two files.
+  - **Crowding by one section.** `max_per_section: 1` made no difference (hit@5 0.78, MRR@5 0.63), because the crowding chunks come from different sections of the same file.
+- **Precision is close to its ceiling.** Most questions have one evidence phrase and retrieval always returns 5 chunks, so about 0.20 is the expected value. Fixed's slight edge comes partly from overlapping windows that repeat the same phrase. Use precision to compare strategies, not as an absolute score.
+- **Semantic chunking is last on every metric.** It also adds embedding cost at ingest and an experimental dependency, so it stays only as a baseline.
+
+**Full run** End-to-end run confirmed two strengths of header-based chunking: it ranks answers higher, and it handles exact-term questions best. It is also the only strategy to find all 10 keyword questions (MRR 0.90).
+
+**Caveats.** The gaps are 1–4 questions out of 45, which is consistent in direction but not statistically significant. Relevance means the labelled file plus the exact labelled phrase, so a chunk that answers the question in other words counts as a miss. That lowers recall and precision for every strategy alike. q12 is labelled `multi_section`, but its evidence spans two files.
 
 ## Limitations
 
