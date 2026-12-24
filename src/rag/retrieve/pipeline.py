@@ -52,9 +52,6 @@ class Retriever:
     `cache_questions=False` keeps questions out of the on-disk embedding cache, for a
     service whose users' questions shouldn't be stored. The CLI and most of the eval keep
     the default, so repeated eval runs don't pay to embed the same questions again.
-
-    `rerank_cache` is passed to `rerank` (see there). Only the sweep uses it, and a
-    retriever that has one must not be shared between threads.
     """
 
     def __init__(
@@ -62,7 +59,6 @@ class Retriever:
         config: Config,
         embedder: Embedder | None = None,
         cache_questions: bool = True,
-        rerank_cache: dict[tuple[str, str], float] | None = None,
     ) -> None:
         self.config = config
         # Close only an embedder made here; one passed in belongs to the caller.
@@ -73,7 +69,6 @@ class Retriever:
         self._collections: dict[str, Collection] = {}
         self._sparse: dict[str, SparseIndex] = {}
         self._lock = threading.Lock()
-        self._rerank_cache = rerank_cache
 
     def __enter__(self) -> "Retriever":
         return self
@@ -98,7 +93,6 @@ class Retriever:
         mode: str,
         strategy: str,
         rerank: bool | None = None,
-        settings: RetrievalConfig | None = None,
     ) -> RetrievalResult:
         """Return the best chunks for `question`. `rerank=None` follows the settings.
 
@@ -106,15 +100,14 @@ class Retriever:
         embeds nothing, so it makes no API calls. With reranking off, the reranker model
         is not loaded at all, and the confidence is `None`.
 
-        `settings` replaces `config.retrieval` for this call only (the sweep tries many);
-        its `mode` is ignored in favour of the `mode` argument. With `max_per_section` set,
-        the cap is applied after reranking the whole pool and before the cut to `final_k`.
+        With `max_per_section` set, the cap is applied after reranking the whole pool and
+        before the cut to `final_k`.
         """
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
         if strategy not in STRATEGIES:
             raise ValueError(f"strategy must be one of {STRATEGIES}, not {strategy!r}")
-        settings = settings or self.config.retrieval
+        settings = self.config.retrieval
         if rerank is None:
             rerank = settings.use_reranker
 
@@ -140,7 +133,6 @@ class Retriever:
                     # Keep the whole pool: the cap must not leave fewer than final_k, and
                     # the eval wants the reranker's full order. The scores are paid for anyway.
                     final_k=settings.rerank_candidates,
-                    cache=self._rerank_cache,
                 )
                 chunks = cap_per_section(reranked, cap)[: settings.final_k]
                 confidence = chunks[0].score if chunks else 0.0

@@ -94,7 +94,6 @@ def rerank(
     revision: str,
     max_candidates: int,
     final_k: int,
-    cache: dict[tuple[str, str], float] | None = None,
 ) -> list[ScoredChunk]:
     """Rescore the first `max_candidates` and return the `final_k` best, best first.
 
@@ -103,10 +102,6 @@ def rerank(
     chunk's score is the retrieval confidence. It is not a calibrated probability, so the
     threshold that uses it has to be tuned on real questions. Equal scores keep their
     incoming order.
-
-    `cache` maps `(question, chunk id)` to a raw score. Pairs found there are not scored
-    again, and new scores are added to it. It is for the sweep, which reranks the same
-    pairs many times with one model in one thread; don't share one between threads.
     """
     if max_candidates < 1 or final_k < 1:
         raise ValueError("max_candidates and final_k must be at least 1")
@@ -123,7 +118,8 @@ def rerank(
         tracing.record(output={"chunks": [], "confidence": 0.0})
         return []
 
-    raw = _cached_scores(question, pool, model_name, revision, {} if cache is None else cache)
+    model = load_model(model_name, revision)
+    raw = _predict(model, model_name, [(question, c.chunk.text) for c in pool])
     scores = [sigmoid(score) for score in raw]
     ordered = sorted(zip(pool, scores, strict=True), key=lambda pair: pair[1], reverse=True)
     chunks = [
@@ -134,23 +130,6 @@ def rerank(
         output={"chunks": tracing.chunk_summaries(chunks), "confidence": chunks[0].score}
     )
     return chunks
-
-
-def _cached_scores(
-    question: str,
-    pool: Sequence[ScoredChunk],
-    model_name: str,
-    revision: str,
-    cache: dict[tuple[str, str], float],
-) -> list[float]:
-    """Raw scores for the pool, scoring only the pairs that `cache` doesn't hold."""
-    missing = [c for c in pool if (question, c.chunk.id) not in cache]
-    if missing:
-        model = load_model(model_name, revision)
-        raw = _predict(model, model_name, [(question, c.chunk.text) for c in missing])
-        for candidate, score in zip(missing, raw, strict=True):
-            cache[(question, candidate.chunk.id)] = score
-    return [cache[(question, c.chunk.id)] for c in pool]
 
 
 def loaded_precision(model_name: str, revision: str) -> str | None:

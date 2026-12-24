@@ -378,24 +378,38 @@ def test_section_cap_without_reranking(sectioned: Config, reranker: FakeReranker
     assert result.reranked is None
 
 
-def test_settings_override_one_call_only(config: Config, reranker: FakeReranker) -> None:
-    override = replace(config.retrieval, final_k=1)
-    with Retriever(config, embedder=FakeEmbedder()) as retriever:
-        assert len(retriever.retrieve(QUESTION, "hybrid", "headers", settings=override).chunks) == 1
-        assert len(retriever.retrieve(QUESTION, "hybrid", "headers").chunks) == 3
-
-
 def test_result_carries_candidates(config: Config, reranker: FakeReranker) -> None:
     with Retriever(config, embedder=FakeEmbedder()) as retriever:
         hybrid = retriever.retrieve(QUESTION, "hybrid", "headers")
     assert {c.chunk.id for c in hybrid.candidates} == set(RECORDS)
 
 
-def test_rerank_cache_scores_each_pair_once(config: Config, reranker: FakeReranker) -> None:
-    cache: dict[tuple[str, str], float] = {}
-    with Retriever(config, embedder=FakeEmbedder(), rerank_cache=cache) as retriever:
-        first = retriever.retrieve(QUESTION, "hybrid", "headers")
-        second = retriever.retrieve(QUESTION, "hybrid", "headers")
-    assert len(reranker.scored) == 1
-    assert ids(first) == ids(second)
-    assert len(cache) == len(RECORDS)
+# Characterization: the exact result of every mode, frozen before the refactor (Phase 0), so a
+# later phase that changes chunk IDs, order, scores or confidence fails here.
+@pytest.mark.parametrize(
+    ("mode", "rerank", "expected_ids", "expected_confidence"),
+    [
+        ("dense", False, ["near", "second", "third", "key", "word"], None),
+        ("sparse", False, ["key", "word"], None),
+        ("hybrid", False, ["key", "word", "near", "second", "third"], None),
+        ("dense", True, ["far", "key", "word", "third", "second"], 0.99),
+        ("sparse", True, ["key", "word"], 0.95),
+        ("hybrid", True, ["far", "key", "word", "third", "second"], 0.99),
+    ],
+)
+def test_retrieve_characterization(
+    config: Config,
+    reranker: FakeReranker,
+    mode: str,
+    rerank: bool,
+    expected_ids: list[str],
+    expected_confidence: float | None,
+) -> None:
+    config = with_settings(config, final_k=5)
+    with Retriever(config, embedder=FakeEmbedder()) as retriever:
+        result = retriever.retrieve(QUESTION, mode, "headers", rerank=rerank)
+    assert ids(result) == expected_ids
+    if expected_confidence is None:
+        assert result.confidence is None
+    else:
+        assert result.confidence == pytest.approx(expected_confidence)
