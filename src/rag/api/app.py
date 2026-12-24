@@ -54,12 +54,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         services = services_of(request)
         cfg = apply_overrides(services.config, strategy=body.strategy, mode=body.mode)
         try:
-            result = answer(body.question, cfg, services.retriever, services.chat)
-            trace_id = tracing.current_trace_id()
-            if body.verify:
-                if services.judge is None:
-                    services.judge = Judge.from_config(cfg)
-                verify_citations(result, services.judge)
+            # One trace for the whole request: retrieval, the answer and the judge.
+            with tracing.request("ask", input={"question": body.question}) as run:
+                result = answer(body.question, cfg, services.retriever, services.chat)
+                if body.verify:
+                    if services.judge is None:
+                        services.judge = Judge.from_config(cfg)
+                    verify_citations(result, services.judge)
         except CollectionNotFoundError as error:
             raise HTTPException(409, str(error)) from error
         except openai.APITimeoutError as error:
@@ -70,7 +71,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(502, f"the language model failed: {error}") from error
         except ConfigError as error:
             raise HTTPException(500, str(error)) from error
-        return answer_to_dict(result, trace_id)
+        return answer_to_dict(result, run.trace_id)
 
     @app.get("/v1/documents")
     def documents(request: Request) -> dict[str, Any]:

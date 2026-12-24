@@ -6,7 +6,6 @@ import threading
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from rag import tracing
 from rag.models import ScoredChunk
 
 if TYPE_CHECKING:
@@ -86,7 +85,6 @@ def _dtype(model: "CrossEncoder") -> str:
     return str(model.model.dtype).removeprefix("torch.")
 
 
-@tracing.observe("rerank")
 def rerank(
     question: str,
     candidates: Sequence[ScoredChunk],
@@ -106,16 +104,7 @@ def rerank(
     if max_candidates < 1 or final_k < 1:
         raise ValueError("max_candidates and final_k must be at least 1")
     pool = list(candidates[:max_candidates])
-    tracing.record(
-        input={
-            "question": question,
-            "model": model_name,
-            "candidates": len(pool),
-            "final_k": final_k,
-        }
-    )
     if not pool:
-        tracing.record(output={"chunks": [], "confidence": 0.0})
         return []
 
     model = load_model(model_name, revision)
@@ -126,9 +115,6 @@ def rerank(
         ScoredChunk(chunk=old.chunk, score=score, ranks={**old.ranks, "rerank": score})
         for old, score in ordered[:final_k]
     ]
-    tracing.record(
-        output={"chunks": tracing.chunk_summaries(chunks), "confidence": chunks[0].score}
-    )
     return chunks
 
 

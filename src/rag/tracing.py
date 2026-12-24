@@ -1,34 +1,33 @@
-"""Optional tracing with Langfuse (Task 6).
+"""Optional tracing with Langfuse.
 
 This is the only module that imports `langfuse`. Without Langfuse keys (or with
 `tracing.enabled: false`) every function here does nothing, nothing is imported from
 Langfuse, and nothing is sent. Call `configure(config)` once at startup; until then,
 tracing is off.
+
+One request is one trace: the caller opens a root span with `request()`, retrieval adds a
+child `span()`, and every model call gets its own `CallbackHandler` from `callbacks()`,
+which attaches to the span that is open. A Langfuse failure is logged and never raised.
 """
 
 import contextlib
 import contextvars
-import functools
 import hashlib
 import json
 import logging
 import os
 import subprocess
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
-import openai
-
-from rag.config import API_BASE_URL, Config, ConfigError
+from rag.config import Config, ConfigError
 from rag.models import ScoredChunk
 
 logger = logging.getLogger(__name__)
 
 TAGS = ("cli", "eval", "api")
-
-F = TypeVar("F", bound=Callable[..., Any])
 
 
 @dataclass
@@ -47,9 +46,6 @@ _state = _State()
 _question_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "question_id", default=None
 )
-# The trace of the current request. `_state.trace_id` is process-wide and so is wrong when
-# the API serves requests in parallel threads.
-_trace_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("trace_id", default=None)
 
 
 def _client() -> Any:
@@ -59,12 +55,28 @@ def _client() -> Any:
     return get_client()
 
 
+# LangChain sends prompts and document text to LangSmith when any of these is set to true.
+_LANGSMITH_VARS = (
+    "LANGSMITH_TRACING",
+    "LANGCHAIN_TRACING_V2",
+    "LANGSMITH_TRACING_V2",
+    "LANGCHAIN_TRACING",
+)
+
+
+def _disable_langsmith() -> None:
+    """Turn LangSmith off, whatever the environment says. Call before any model call."""
+    for name in _LANGSMITH_VARS:
+        os.environ[name] = "false"
+
+
 def configure(config: Config) -> bool:
     """Decide from the config whether to trace, and prepare Langfuse if so. Returns the result.
 
     `auto` turns tracing on when both keys are set. `true` with a missing key is an error,
     because the user asked for traces that could not be sent.
     """
+    _disable_langsmith()
     env = config.langfuse_env
     has_keys = bool(env.get("LANGFUSE_PUBLIC_KEY") and env.get("LANGFUSE_SECRET_KEY"))
     setting = config.tracing.enabled
@@ -105,68 +117,118 @@ def question_context(question_id: str) -> Iterator[None]:
         _question_id.reset(token)
 
 
-def observe(name: str | None = None) -> Callable[[F], F]:
-    """Decorator: run the function inside a Langfuse span when tracing is on.
+class Run:
+    """The root span of one request. Does nothing when tracing is off or Langfuse failed."""
 
-    The choice is made at call time, so decorating at import time is safe. Inputs and
-    outputs are not captured automatically, because they hold large objects (retrievers,
-    clients). Call `record()` inside the function to attach the useful ones.
-    """
+    def __init__(self, span: Any = None, trace_id: str | None = None) -> None:
+        self._span = span
+        self.trace_id = trace_id
 
-    def decorate(func: F) -> F:
-        traced: Callable[..., Any] | None = None
-        span_name = name or func.__name__
-
-        @functools.wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            nonlocal traced
-            if not _state.enabled:
-                return func(*args, **kwargs)
-            if traced is None:
-                from langfuse import observe as langfuse_observe
-
-                traced = langfuse_observe(
-                    name=span_name, capture_input=False, capture_output=False
-                )(func)
-            return traced(*args, **kwargs)
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorate
+    def update(self, **fields: Any) -> None:
+        """Set `input`, `output` or `metadata` on the span."""
+        if self._span is None:
+            return
+        try:
+            self._span.update(**fields)
+        except Exception as error:  # noqa: BLE001 - tracing must never break a request
+            logger.warning("Could not update the trace: %s", error)
 
 
-def record(input: Any = None, output: Any = None, metadata: dict[str, Any] | None = None) -> None:
-    """Attach input, output or metadata to the span that is currently running."""
-    if not _state.enabled:
-        return
-    _client().update_current_span(input=input, output=output, metadata=metadata)
+_run: contextvars.ContextVar[Run | None] = contextvars.ContextVar("run", default=None)
 
 
 @contextlib.contextmanager
-def trace_metadata() -> Iterator[None]:
-    """Put the config hash, git commit, tags, session and question ID on the trace.
+def request(name: str, input: Any = None) -> Iterator[Run]:
+    """Open the root span of one request: the config hash, git commit, tags, session and
+    question ID go on the trace. Model calls and spans made inside belong to this trace.
 
-    Call it from inside a root span. It also remembers the trace ID for `trace_url()`.
+    The trace ID is `run.trace_id`, which stays right when requests run in parallel.
     """
     if not _state.enabled:
-        yield
+        yield Run()
         return
-    from langfuse import propagate_attributes
+    stack = contextlib.ExitStack()
+    run = Run()
+    try:
+        from langfuse import propagate_attributes
 
-    metadata = dict(_state.metadata)
-    if (question_id := _question_id.get()) is not None:
-        metadata["question_id"] = question_id
-    _state.trace_id = _client().get_current_trace_id()
-    _trace_id.set(_state.trace_id)
-    with propagate_attributes(
-        metadata=metadata, tags=list(_state.tags), session_id=_state.session_id
-    ):
-        yield
+        metadata = dict(_state.metadata)
+        if (question_id := _question_id.get()) is not None:
+            metadata["question_id"] = question_id
+        span = stack.enter_context(
+            _client().start_as_current_observation(name=name, as_type="span", input=input)
+        )
+        stack.enter_context(
+            propagate_attributes(
+                metadata=metadata, tags=list(_state.tags), session_id=_state.session_id
+            )
+        )
+        run = Run(span, getattr(span, "trace_id", None))
+        _state.trace_id = run.trace_id
+    except Exception as error:  # noqa: BLE001 - a Langfuse outage must not fail the request
+        logger.warning("Tracing is unavailable: %s", error)
+        _close(stack)
+        stack = contextlib.ExitStack()
+    token = _run.set(run)
+    try:
+        yield run
+    finally:
+        _run.reset(token)
+        _close(stack)
 
 
-def current_trace_id() -> str | None:
-    """The ID of the trace made by this thread's or task's latest traced call, if tracing is on."""
-    return _trace_id.get() if _state.enabled else None
+def _close(stack: contextlib.ExitStack) -> None:
+    try:
+        stack.close()
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Could not finish the trace: %s", error)
+
+
+@contextlib.contextmanager
+def span(name: str, input: Any = None) -> Iterator[Run]:
+    """A child span of the current request, e.g. retrieval. Without a request, its own trace."""
+    if not _state.enabled:
+        yield Run()
+        return
+    stack = contextlib.ExitStack()
+    run = Run()
+    try:
+        observation = stack.enter_context(
+            _client().start_as_current_observation(name=name, as_type="span", input=input)
+        )
+        run = Run(observation, getattr(observation, "trace_id", None))
+        _state.trace_id = run.trace_id  # for `trace_url()`
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Tracing is unavailable: %s", error)
+        _close(stack)
+        stack = contextlib.ExitStack()
+    try:
+        yield run
+    finally:
+        _close(stack)
+
+
+def set_output(output: Any) -> None:
+    """Set the output of the current request's root span, if there is one."""
+    if run := _run.get():
+        run.update(output=output)
+
+
+def callbacks() -> list[Any]:
+    """LangChain callbacks for one model call: a new Langfuse handler each time, or none.
+
+    The handler joins the trace of the span that is open. It is never shared between
+    calls, because its `last_trace_id` holds only the latest one.
+    """
+    if not _state.enabled:
+        return []
+    try:
+        from langfuse.langchain import CallbackHandler
+
+        return [CallbackHandler()]
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Could not set up tracing for the model call: %s", error)
+        return []
 
 
 def trace_url() -> str | None:
@@ -178,31 +240,6 @@ def trace_url() -> str | None:
     except Exception as error:  # noqa: BLE001 - a debug link must never break the command
         logger.warning("Could not build the trace URL: %s", error)
         return None
-
-
-def get_llm_client(
-    max_retries: int = 0,
-    api_key: str | None = None,
-    timeout: float = 60.0,
-    base_url: str = API_BASE_URL,
-) -> openai.OpenAI:
-    """The chat client: Langfuse's drop-in `openai.OpenAI` when tracing is on, else the plain one.
-
-    The drop-in records the model, messages, reply, token counts and latency of every call.
-    `timeout` is in seconds; callers pass `generation.request_timeout`.
-    """
-    kwargs: dict[str, Any] = {
-        "api_key": api_key,
-        "base_url": base_url,
-        "max_retries": max_retries,
-        # The library's default is 10 minutes. A stalled call should fail and be retried.
-        "timeout": timeout,
-    }
-    if _state.enabled:
-        from langfuse.openai import OpenAI as TracedOpenAI
-
-        return TracedOpenAI(**kwargs)
-    return openai.OpenAI(**kwargs)
 
 
 def flush() -> None:

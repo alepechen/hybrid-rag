@@ -2,13 +2,11 @@
 
 from chromadb.api.models.Collection import Collection
 
-from rag import tracing
 from rag.ingest.embed import Embedder
 from rag.ingest.index import to_chunk
 from rag.models import ScoredChunk
 
 
-@tracing.observe("dense")
 def dense_search(
     question: str,
     collection: Collection,
@@ -25,7 +23,6 @@ def dense_search(
     """
     if k < 1:
         raise ValueError("k must be at least 1")
-    tracing.record(input={"question": question, "k": k})
     [vector] = embedder.embed([question], cache=cache_question).vectors
     result = collection.query(
         query_embeddings=[vector],
@@ -48,5 +45,4 @@ def dense_search(
         )
         for rank, (chunk_id, document, metadata, distance) in enumerate(records, start=1)
     ]
-    tracing.record(output=tracing.chunk_summaries(results))
     return results

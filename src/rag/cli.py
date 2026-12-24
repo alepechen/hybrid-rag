@@ -256,11 +256,13 @@ def _ask(
                 _print_retrieval(config, retriever, question, debug)
                 _print_trace_url(debug)
             else:
-                result = answer(question, config, retriever, make_chat(config))
-                if verify:
-                    verify_citations(result, Judge.from_config(config))
+                # One trace for the whole request: retrieval, the answer and the judge.
+                with tracing.request("ask", input={"question": question}) as run:
+                    result = answer(question, config, retriever, make_chat(config))
+                    if verify:
+                        verify_citations(result, Judge.from_config(config))
                 if as_json:
-                    print(json.dumps(answer_to_dict(result, tracing.current_trace_id()), indent=2))
+                    print(json.dumps(answer_to_dict(result, run.trace_id), indent=2))
                 else:
                     if debug and result.sources:
                         print(format_debug_table(result.sources), end="\n\n")

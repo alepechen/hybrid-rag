@@ -14,7 +14,7 @@ class FakeChat:
         self.finish_reason = finish_reason
         self.calls: list[tuple[str, str]] = []
 
-    def invoke(self, messages: list) -> AIMessage:
+    def invoke(self, messages: list, config: dict | None = None) -> AIMessage:
         self.calls.append((messages[0].content, messages[1].content))
         outcome = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(outcome, Exception):

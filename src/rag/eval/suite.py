@@ -103,7 +103,7 @@ def run_suite(
     in_a_row = 0
     for q in questions:
         progress(q.id)
-        with tracing.question_context(q.id):
+        with tracing.question_context(q.id), tracing.request("ask", input=q.question):
             row = _run_question(q, RecordingRetriever(retriever), answer_fn, judge)
         rows.append(row)
         in_a_row = in_a_row + 1 if row.error else 0

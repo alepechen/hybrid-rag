@@ -7,6 +7,7 @@ import httpx
 import openai
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
+from rag import tracing
 from rag.config import Config, GenerationConfig
 
 if TYPE_CHECKING:
@@ -74,7 +75,9 @@ def make_chat(
 
 def complete(chat: Any, system: str, user: str) -> str:
     """Send one system prompt and one user message; return the reply without surrounding space."""
-    return reply_text(chat.invoke([SystemMessage(system), HumanMessage(user)]))
+    # A new Langfuse handler for each call, so no handler is ever shared between requests.
+    messages = [SystemMessage(system), HumanMessage(user)]
+    return reply_text(chat.invoke(messages, config={"callbacks": tracing.callbacks()}))
 
 
 def reply_text(message: BaseMessage) -> str:

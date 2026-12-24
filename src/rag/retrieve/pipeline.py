@@ -86,7 +86,6 @@ class Retriever:
             self._collections.pop(strategy, None)
             self._sparse.pop(strategy, None)
 
-    @tracing.observe("retrieve")
     def retrieve(
         self,
         question: str,
@@ -111,16 +110,14 @@ class Retriever:
         if rerank is None:
             rerank = settings.use_reranker
 
-        with tracing.trace_metadata():
-            tracing.record(
-                input={
-                    "question": question,
-                    "mode": mode,
-                    "strategy": strategy,
-                    "final_k": settings.final_k,
-                    "rerank": rerank,
-                }
-            )
+        inputs = {
+            "question": question,
+            "mode": mode,
+            "strategy": strategy,
+            "final_k": settings.final_k,
+            "rerank": rerank,
+        }
+        with tracing.span("retrieve", input=inputs) as span:
             candidates = self._candidates(question, mode, strategy, settings)
             cap = settings.max_per_section
             if rerank:
@@ -140,7 +137,7 @@ class Retriever:
             else:
                 chunks = cap_per_section(candidates, cap)[: settings.final_k]
                 final = RetrievalResult(chunks, None, candidates)
-            tracing.record(
+            span.update(
                 output={
                     "chunks": tracing.chunk_summaries(final.chunks),
                     "confidence": final.confidence,
@@ -195,7 +192,6 @@ class Retriever:
             return self._sparse[strategy]
 
 
-@tracing.observe("fusion")
 def _fuse(
     dense: Sequence[ScoredChunk],
     sparse: Sequence[ScoredChunk],
@@ -203,7 +199,6 @@ def _fuse(
     k: int,
 ) -> list[ScoredChunk]:
     """Fuse the two lists, keeping each chunk's rank from both and adding its RRF score."""
-    tracing.record(input={"weights": weights, "rrf_k": k})
     chunks = {}
     ranks: dict[str, dict[str, float]] = {}
     for result in [*dense, *sparse]:
@@ -223,7 +218,6 @@ def _fuse(
         ScoredChunk(chunk=chunks[chunk_id], score=score, ranks={**ranks[chunk_id], "rrf": score})
         for chunk_id, score in fused
     ]
-    tracing.record(output=tracing.chunk_summaries(results))
     return results
 
 

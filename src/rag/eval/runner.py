@@ -85,7 +85,7 @@ def run_end_to_end(
     for q in questions:
         progress(q.id)
         try:
-            with tracing.question_context(q.id):
+            with tracing.question_context(q.id), tracing.request("ask", input=q.question):
                 result = answer_fn(q.question)
         except LLMError as error:
             rows.append(EndToEndRow(q.id, q.type, bool(q.evidence), None, 0.0, False, str(error)))

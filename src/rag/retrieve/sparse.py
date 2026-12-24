@@ -12,7 +12,6 @@ from collections.abc import Sequence
 from chromadb.api.models.Collection import Collection
 from rank_bm25 import BM25Okapi
 
-from rag import tracing
 from rag.ingest.index import to_chunk
 from rag.models import Chunk, ScoredChunk
 
@@ -60,7 +59,6 @@ class SparseIndex:
     def __len__(self) -> int:
         return len(self._chunks)
 
-    @tracing.observe("sparse")
     def search(self, question: str, k: int) -> list[ScoredChunk]:
         """Return up to `k` chunks that share a token with the question, best first.
 
@@ -70,10 +68,8 @@ class SparseIndex:
         """
         if k < 1:
             raise ValueError("k must be at least 1")  # a negative k would drop matches instead
-        tracing.record(input={"question": question, "k": k})
         query = tokenize(question)
         if self._bm25 is None or not query:
-            tracing.record(output=[])
             return []
         scores = self._bm25.get_scores(query)
         # Match on shared tokens, not `score > 0`: in a small corpus a real match can score 0.
@@ -84,5 +80,4 @@ class SparseIndex:
             ScoredChunk(chunk=self._chunks[i], score=float(scores[i]), ranks={"sparse": rank})
             for rank, i in enumerate(matches[:k], start=1)
         ]
-        tracing.record(output=tracing.chunk_summaries(results))
         return results
