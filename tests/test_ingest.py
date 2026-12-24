@@ -35,7 +35,7 @@ def corpus(config_path: Path) -> Path:
     docs = config_path.parent / "data" / "docs"
     docs.mkdir(parents=True)
     (docs / "a.md").write_text("# A\n\nShared paragraph.\n\n# B\n\nOnly in A, and longer.")
-    (docs / "b.md").write_text("# C\n\nshared   paragraph.")
+    (docs / "b.md").write_text("# A\n\nshared   paragraph.")
     (docs / "notes.txt").write_text("not part of the corpus")
     return docs
 
@@ -56,11 +56,14 @@ def test_summary_counts(config_path: Path, corpus: Path) -> None:
     assert (summary.documents_loaded, summary.documents_skipped) == (2, 1)
     assert (summary.chunks_created, summary.duplicates_dropped) == (3, 1)
     assert summary.near_duplicates_dropped == 0
-    assert summary.average_chunk_length == (17 + 22) / 2
-    assert summary.max_chunk_length == 22
+    assert summary.average_chunk_length == (22 + 27) / 2
+    assert summary.max_chunk_length == 27
     assert (summary.cache_hits, summary.cache_misses) == (0, 2)
     assert collection.count() == 2
-    assert client.sent == ["a.md | A\nShared paragraph.", "a.md | B\nOnly in A, and longer."]
+    assert client.sent == [
+        "a.md | A\n# A\n\nShared paragraph.",
+        "a.md | B\n# B\n\nOnly in A, and longer.",
+    ]
 
 
 def test_second_run_has_no_misses_and_same_ids(config_path: Path, corpus: Path) -> None:
@@ -204,7 +207,7 @@ def test_near_duplicate_chunks_are_dropped_and_counted(config_path: Path, corpus
 def write_semantic_corpus(docs: Path) -> None:
     sentences = " ".join(f"Sentence number {n} is about caching." for n in range(12))
     (docs / "a.md").write_text(f"# A\n\n{sentences}\n\n# B\n\nOnly in A, and longer.")
-    (docs / "b.md").write_text("# C\n\nshared   paragraph.")
+    (docs / "b.md").write_text("# A\n\nshared   paragraph.")
 
 
 def test_semantic_ingest_creates_its_collection_and_second_run_is_all_cache(

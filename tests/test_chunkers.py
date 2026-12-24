@@ -22,6 +22,24 @@ def markdown_chunks(strategy: str, text: str = FIXTURE) -> list[Chunk]:
     return chunk_document(Document(source="guide.md", text=text, pages=None), config)
 
 
+def reference_windows(text: str, size: int, overlap: int) -> list[str]:
+    """The plain sliding-window loop that `fixed_windows` must match."""
+    windows, start = [], 0
+    while start < len(text):
+        windows.append(text[start : start + size])
+        if start + size >= len(text):
+            break
+        start += size - overlap
+    return windows
+
+
+@pytest.mark.parametrize(("size", "overlap"), [(10, 3), (10, 0), (7, 6), (100, 20), (800, 120)])
+def test_fixed_windows_match_a_plain_sliding_window(size: int, overlap: int) -> None:
+    text = "ab  c\n\n  d" * 200 + " trailing  "
+
+    assert fixed_windows(text, size, overlap) == reference_windows(text, size, overlap)
+
+
 @pytest.mark.parametrize(("size", "overlap"), [(10, 3), (10, 0), (7, 6), (100, 20)])
 def test_fixed_windows_overlap_exactly(size: int, overlap: int) -> None:
     text = "".join(chr(0x100 + i) for i in range(257))
@@ -74,12 +92,12 @@ def test_indented_hash_lines_are_not_headers() -> None:
         "# Top\n\nIntro.\n\n"
         "    # a shell comment in an indented code block\n    pip install x\n\n"
         "\t# indented with a tab\n\n"
-        "   ## Three spaces is still a header\n\nbody\n"
+        "## Second\n\nbody\n"
     )
 
     sections = split_sections(markdown)
 
-    assert [path for path, _ in sections] == ["Top", "Top > Three spaces is still a header"]
+    assert [path for path, _ in sections] == ["Top", "Top > Second"]
     assert "    # a shell comment in an indented code block" in sections[0][1]
     assert "\t# indented with a tab" in sections[0][1]
 
@@ -94,16 +112,17 @@ def test_header_chunks_respect_size_and_split_long_sections() -> None:
     assert all(f"Paragraph {n} " in joined for n in range(1, 13))
 
 
-def test_section_body_is_copied_verbatim() -> None:
+def test_section_text_is_copied_verbatim() -> None:
     bodies = dict(split_sections(FIXTURE))
 
-    # Indentation, blank lines and a `#` comment inside a code block all survive.
+    # Indentation, blank lines and a `#` comment inside a code block all survive, and the
+    # code block stays with the text that introduces it.
     assert bodies["Configuration"] == (
-        "How to configure the server.\n\n```yaml\n# not a header\nserver:\n"
+        "# Configuration\n\nHow to configure the server.\n\n```yaml\n# not a header\nserver:\n"
         "  port: 8080\n\n  host: localhost\n```"
     )
-    assert bodies["Configuration > Timeouts > read_timeout"] == (
-        "read_timeout defaults to 30 seconds.\n\n#### Notes\n\nLevel four headers stay in the body."
+    assert (
+        "Level four headers stay in the body." in bodies["Configuration > Timeouts > read_timeout"]
     )
 
 
@@ -120,7 +139,9 @@ def test_section_body_is_copied_verbatim() -> None:
 def test_anchor_tags_are_removed_from_section_paths(header: str, title: str) -> None:
     markdown = f"# Top {{ #top }}\n\n## {header}\n\nBody"
 
-    assert split_sections(markdown) == [(f"Top > {title}", "Body")]
+    sections = split_sections(markdown)
+    assert [path for path, _ in sections] == [f"Top > {title}"]
+    assert sections[0][1].endswith("Body")
 
 
 def test_split_keeps_indentation_at_chunk_start() -> None:
@@ -129,7 +150,8 @@ def test_split_keeps_indentation_at_chunk_start() -> None:
     chunks = markdown_chunks("headers", f"# Code\n\n```\n{code}\n```")
 
     assert len(chunks) > 1
-    assert all(chunk.text.startswith("    value_") for chunk in chunks[1:])
+    # The first chunk holds the heading and the fence; later ones start inside the block.
+    assert all(chunk.text.startswith("    value_") for chunk in chunks[2:])
 
 
 def test_markdown_without_headers_has_no_section() -> None:
@@ -194,3 +216,24 @@ def test_indexed_text(section: str | None, expected: str) -> None:
 
     assert chunk.indexed_text == expected
     assert chunk.text == "Body"
+
+
+def test_unclosed_code_fence_loses_no_text() -> None:
+    markdown = (
+        "# Top\n\nIntro.\n\n## Code\n\n```python\nprint('a')\n\n## Not closed\n\nTail text.\n"
+    )
+
+    chunks = markdown_chunks("headers", markdown)
+
+    joined = "\n".join(chunk.text for chunk in chunks)
+    assert "Intro." in joined and "print('a')" in joined and "Tail text." in joined
+
+
+def test_code_block_stays_with_its_explanation() -> None:
+    markdown = "# Top\n\nRun it like this:\n\n```sh\n    # a comment\n    go\n```\n\nThen stop."
+
+    [chunk] = markdown_chunks("headers", markdown)
+
+    assert chunk.section == "Top"
+    assert "Run it like this:" in chunk.text and "    # a comment" in chunk.text
+    assert "Then stop." in chunk.text

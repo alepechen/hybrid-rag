@@ -1,11 +1,17 @@
-"""Fixed-size, header-based and semantic chunkers."""
+"""Fixed-size (plain sliding window), header-based (recursive splitting inside header
+sections) and semantic chunkers."""
 
 import hashlib
+import logging
 import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+from langchain_text_splitters import (
+    CharacterTextSplitter,
+    ExperimentalMarkdownSyntaxTextSplitter,
+    RecursiveCharacterTextSplitter,
+)
 
 from rag.config import ChunkingConfig
 from rag.models import Chunk, Document
@@ -13,10 +19,11 @@ from rag.models import Chunk, Document
 if TYPE_CHECKING:
     from langchain_core.embeddings import Embeddings
 
+logger = logging.getLogger(__name__)
+
 # These define the header strategy rather than tune it, so they are not in config.yaml.
 HEADERS = [("#", "h1"), ("##", "h2"), ("###", "h3")]
 
-_LINE_TAG = re.compile(r"\s*@@(\d+)@@\s*$")
 # An explicit heading ID such as `{ #json-responses }`. It is link markup, not part of the title.
 _HEADER_ANCHOR = re.compile(r"\s*\{\s*#[^{}\s]+\s*\}$")
 
@@ -30,69 +37,69 @@ def content_hash(text: str) -> str:
 def fixed_windows(text: str, size: int, overlap: int) -> list[str]:
     """Slide a window of `size` characters, sharing `overlap` characters with the previous one.
 
-    The last window may be shorter. It always adds some text not in the window before it.
+    The baseline: it cuts through words, sentences and code blocks on purpose. The last
+    window may be shorter. `separator=""` makes the splitter a plain window, and
+    `strip_whitespace=False` keeps sizes and overlap exact.
     """
     if not 0 <= overlap < size:
         raise ValueError("overlap must be >= 0 and smaller than size")
-    windows = []
-    start = 0
-    while start < len(text):
-        windows.append(text[start : start + size])
-        if start + size >= len(text):
-            break
-        start += size - overlap
-    return windows
+    splitter = CharacterTextSplitter(
+        separator="", chunk_size=size, chunk_overlap=overlap, strip_whitespace=False
+    )
+    return splitter.split_text(text)
 
 
-def _header_title(tagged_title: str) -> str:
-    """Remove the line tag and any trailing anchor from a header's text."""
-    return _HEADER_ANCHOR.sub("", _LINE_TAG.sub("", tagged_title))
+_RULE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *$", re.MULTILINE)
 
 
-def _tag_line(number: int, line: str) -> str:
-    """One line as `split_sections` passes it to the header splitter: stripped and numbered.
-
-    The splitter strips indentation itself, so it would read `    # comment` in an indented
-    code block as a header. Markdown never treats a line indented by 4 or more columns as
-    a header, so such a line gets a `\\` before its `#`.
-    """
-    stripped = line.strip()
-    if not stripped:
-        return ""
-    expanded = line.expandtabs(4)
-    if stripped.startswith("#") and len(expanded) - len(expanded.lstrip()) >= 4:
-        stripped = "\\" + stripped
-    return f"{stripped} @@{number}@@"
+def _letters(text: str) -> str:
+    """The text without blank space and horizontal rules, which the splitter may drop."""
+    return "".join(_RULE.sub("", text).split())
 
 
 def split_sections(markdown: str) -> list[tuple[str | None, str]]:
-    """Split Markdown on `#`, `##` and `###` into `(header path, body)` pairs.
+    """Split Markdown on `#`, `##` and `###` into `(header path, text)` pairs, in order.
 
     The path looks like `Configuration > Timeouts > read_timeout`, and is `None` for text
-    before the first header. Anchor tags are left out of the path. Header lines are not
-    part of the body.
+    before the first header. Anchor tags are left out of the path. The header line stays in
+    the text. Indentation and blank lines are kept, so code and YAML examples survive.
 
-    `MarkdownHeaderTextSplitter` strips indentation and blank lines, which would break
-    code and YAML examples. So it only decides where the sections are: each line is tagged
-    with its line number, and the body is then copied from the original text.
+    The splitter puts every code block in a piece of its own, so neighbouring pieces with
+    the same headings are joined again. It silently drops everything after a code fence
+    that is never closed; if the pieces do not add up to the input, this returns the whole
+    document as one section without a path, and logs a warning.
     """
-    lines = markdown.split("\n")
-    tagged = "\n".join(_tag_line(number, line) for number, line in enumerate(lines))
+    splitter = ExperimentalMarkdownSyntaxTextSplitter(HEADERS, strip_headers=False)
+    parts = splitter.split_text(markdown)
+    if _letters("".join(part.page_content for part in parts)) != _letters(markdown):
+        logger.warning("Markdown splitter lost text (an unclosed code fence?); not splitting it")
+        return [(None, markdown)] if markdown.strip() else []
 
-    sections = []
-    for part in MarkdownHeaderTextSplitter(HEADERS).split_text(tagged):
-        numbers = [
-            int(match.group(1))
-            for tagged_line in part.page_content.split("\n")
-            if (match := _LINE_TAG.search(tagged_line))
-        ]
-        if not numbers:
-            continue
-        titles = [_header_title(part.metadata.get(key, "")) for _, key in HEADERS]
-        path = " > ".join(title for title in titles if title)
-        body = "\n".join(lines[numbers[0] : numbers[-1] + 1])
-        sections.append((path or None, body))
-    return sections
+    sections: list[tuple[str | None, str]] = []
+    previous: tuple[str, ...] | None = None
+    for part in parts:
+        titles = tuple(_HEADER_ANCHOR.sub("", part.metadata.get(key, "")) for _, key in HEADERS)
+        if titles == previous:
+            path, text = sections[-1]
+            sections[-1] = (path, text + part.page_content)
+        else:
+            path = " > ".join(title for title in titles if title)
+            sections.append((path or None, part.page_content))
+        previous = titles
+    # A heading with nothing under it (`## Timeouts` straight before `### read_timeout`) would
+    # be a chunk of its own, so it goes in front of the next section's text.
+    merged: list[tuple[str | None, str]] = []
+    pending = ""
+    for path, text in sections:
+        text = pending + text
+        pending = ""
+        if all(line.startswith("#") for line in text.split("\n") if line.strip()):
+            pending = text.rstrip("\n") + "\n\n"
+        elif text.strip():
+            merged.append((path, text.strip("\n")))
+    if pending.strip():
+        merged.append((sections[-1][0], pending.strip("\n")))
+    return merged
 
 
 def split_recursive(text: str, size: int, overlap: int) -> list[str]:
