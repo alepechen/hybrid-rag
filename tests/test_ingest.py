@@ -1,8 +1,8 @@
 import zlib
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+from fake_embeddings import FakeRemote
 
 from rag.cli import main
 from rag.config import apply_overrides, load_config
@@ -17,17 +17,15 @@ def one_hot(text: str) -> list[float]:
     return vector
 
 
-class FakeEmbeddingClient:
-    """Stands in for the API client, and records every text it is asked to embed."""
+class FakeEmbeddingClient(FakeRemote):
+    """Stands in for the remote embeddings client: orthogonal vectors, and a record of texts."""
 
     def __init__(self) -> None:
-        self.sent: list[str] = []
-        self.embeddings = self
+        super().__init__()
 
-    def create(self, model: str, input: list[str]):
-        self.sent += input
-        data = [SimpleNamespace(index=i, embedding=one_hot(t)) for i, t in enumerate(input)]
-        return SimpleNamespace(data=data)
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.batches.append(list(texts))
+        return [one_hot(t) for t in texts]
 
 
 @pytest.fixture
@@ -131,6 +129,8 @@ def test_failed_embedding_does_not_wipe_the_collection(config_path: Path, corpus
     ingest(config_path, FakeEmbeddingClient())
 
     class FailingEmbedder:
+        hits = misses = 0
+
         def embed(self, texts: list[str]) -> EmbedResult:
             raise RuntimeError("API down")
 
@@ -147,7 +147,7 @@ def test_cli_prints_summary(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: FakeEmbeddingClient())
+    monkeypatch.setattr("rag.ingest.embed.make_remote", lambda config: FakeEmbeddingClient())
     monkeypatch.setenv("GEMINI_KEY", "test-key")
 
     assert main(["ingest", "--strategy", "fixed", "--reset"]) == 0
@@ -169,10 +169,10 @@ def test_cli_reports_a_malformed_api_reply_without_a_traceback(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     class ShortReplyClient(FakeEmbeddingClient):
-        def create(self, model: str, input: list[str]):
-            return SimpleNamespace(data=[])
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            return []
 
-    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: ShortReplyClient())
+    monkeypatch.setattr("rag.ingest.embed.make_remote", lambda config: ShortReplyClient())
     monkeypatch.setenv("GEMINI_KEY", "test-key")
 
     assert main(["ingest"]) == 1
@@ -188,15 +188,11 @@ def test_cli_without_key_gives_clear_error(
 
 def test_near_duplicate_chunks_are_dropped_and_counted(config_path: Path, corpus: Path) -> None:
     class SimilarClient(FakeEmbeddingClient):
-        def create(self, model: str, input: list[str]):
-            self.sent += input
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            self.batches.append(list(texts))
             # The B section's text gets a vector 0.97 similar to the first chunk's.
             vectors = {"a.md | A": [1.0, 0.0], "a.md | B": [0.97, 0.243]}
-            data = [
-                SimpleNamespace(index=i, embedding=vectors[t.split("\n")[0]])
-                for i, t in enumerate(input)
-            ]
-            return SimpleNamespace(data=data)
+            return [vectors[t.split("\n")[0]] for t in texts]
 
     summary, collection = ingest(config_path, SimilarClient())
 

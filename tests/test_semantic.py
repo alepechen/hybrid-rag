@@ -1,12 +1,9 @@
-from types import SimpleNamespace
-
 import pytest
 from langchain_core.embeddings import Embeddings
 
 from rag.config import ChunkingConfig
 from rag.ingest.chunkers import chunk_document
-from rag.ingest.embed import Embedder
-from rag.ingest.semantic import CachedEmbeddings, protect_code_blocks, split_semantic
+from rag.ingest.semantic import protect_code_blocks, split_semantic
 from rag.models import Document
 
 CATS = "Cats purr softly. Cats sleep all day. Cats chase mice at night. Cats hate water."
@@ -149,33 +146,3 @@ def test_semantic_strategy_needs_embeddings() -> None:
 
 def test_empty_document_has_no_chunks() -> None:
     assert chunk_document(Document("a.md", "  \n", pages=None), config(), TopicEmbeddings()) == []
-
-
-class CountingClient:
-    def __init__(self) -> None:
-        self.sent: list[str] = []
-        self.embeddings = self
-
-    def create(self, model: str, input: list[str]):
-        self.sent += input
-        return SimpleNamespace(
-            data=[
-                SimpleNamespace(index=i, embedding=[1.0, float(len(t))])
-                for i, t in enumerate(input)
-            ]
-        )
-
-
-def test_cached_embeddings_serve_repeated_text_without_calling_the_client(tmp_path) -> None:
-    client = CountingClient()
-    with Embedder("m", 100, tmp_path, lambda: client) as embedder:
-        embeddings = CachedEmbeddings(embedder)
-
-        first = embeddings.embed_documents(["one", "two"])
-        again = embeddings.embed_documents(["two", "one"])
-        query = embeddings.embed_query("one")
-
-    assert client.sent == ["one", "two"]
-    assert again == [first[1], first[0]]
-    assert query == first[0]
-    assert (embeddings.hits, embeddings.misses) == (3, 2)

@@ -2,76 +2,31 @@
 
 import hashlib
 import logging
-import re
 import sqlite3
 import threading
-import time
 from array import array
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
 
+import httpx
 import openai
+from langchain_core.embeddings import Embeddings
 
 from rag.config import API_BASE_URL, Config
-from rag.generate.llm import is_retryable
 
 logger = logging.getLogger(__name__)
 
 CACHE_FILE = "embeddings.sqlite3"
 # How long a write waits for another process (e.g. a parallel ingest) to release the cache.
 CACHE_LOCK_TIMEOUT_SECONDS = 30.0
-MAX_RETRIES = 3
-BACKOFF_SECONDS = 1.0  # doubles after each failed attempt: 1 s, 2 s, 4 s
-MAX_SERVER_DELAY_SECONDS = 90.0  # never sleep longer than this on the server's advice
-# Gemini's rate-limit errors say how long to wait, e.g. "Please retry in 59.5s."
-_RETRY_HINT = re.compile(r"retry in (\d+(?:\.\d+)?)s", re.IGNORECASE)
+# The SDK waits 0.5 s, doubling up to 8 s, or as the server's `Retry-After` says. Three
+# retries wait about 3.5 s in all, too short for a per-minute quota, so there are more.
+MAX_RETRIES = 6
 
 
 class EmbeddingError(openai.OpenAIError):
     """The API answered, but not with one usable vector per text."""
-
-
-def _parse_retry_after(value: str) -> float | None:
-    """Seconds from a `Retry-After` value: a number of seconds, or an HTTP date."""
-    try:
-        return float(value)
-    except ValueError:
-        pass
-    try:
-        when = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
-        return None
-    if when.tzinfo is None:  # a date without a zone is UTC
-        when = when.replace(tzinfo=UTC)
-    return (when - datetime.now(UTC)).total_seconds()
-
-
-def _server_delay(error: Exception) -> float | None:
-    """Seconds the server asked us to wait, from `Retry-After` or Gemini's message text."""
-    if isinstance(error, openai.APIStatusError):
-        header = error.response.headers.get("retry-after", "").strip()
-        if header and (seconds := _parse_retry_after(header)) is not None:
-            return seconds
-    if hint := _RETRY_HINT.search(str(error)):
-        return float(hint.group(1))
-    return None
-
-
-def retry_delay(error: Exception, attempt: int) -> float:
-    """Seconds to wait before retry number `attempt + 1`.
-
-    This is the exponential backoff, or longer if the server asks for it. A per-minute
-    rate limit can need far more than the backoff alone.
-    """
-    delay = BACKOFF_SECONDS * 2**attempt
-    if (server := _server_delay(error)) is not None:
-        # One extra second, so we don't arrive just before the limit resets.
-        delay = max(delay, min(server + 1, MAX_SERVER_DELAY_SECONDS))
-    return delay
 
 
 @dataclass
@@ -92,11 +47,38 @@ def text_key(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-class Embedder:
-    """Embeds texts through the Gemini API, with an SQLite cache keyed by `(model, text)`.
+def make_remote(config: Config, http_client: httpx.Client | None = None) -> Embeddings:
+    """The `OpenAIEmbeddings` client for Gemini's endpoint. `http_client` is for tests.
 
-    The API client is only created on the first cache miss, so a fully cached run needs
-    no API key. Use as a context manager, or call `close()`.
+    The API key is read when the first request is sent.
+    """
+    from langchain_openai import OpenAIEmbeddings
+
+    return OpenAIEmbeddings(
+        model=config.embedding.model,
+        base_url=API_BASE_URL,
+        api_key=lambda: config.require_api_key(),
+        # Gemini takes text, not token lists, and the default would count tokens.
+        check_embedding_ctx_length=False,
+        # The default sends 250 texts in one request.
+        chunk_size=config.embedding.batch_size,
+        max_retries=MAX_RETRIES,
+        timeout=config.embedding.request_timeout,
+        http_client=http_client,
+    )
+
+
+class Embedder(Embeddings):
+    """LangChain `Embeddings` with an SQLite cache keyed by `(model, text)` in front.
+
+    Texts the cache lacks go to `remote`, an `Embeddings` object (`OpenAIEmbeddings` for
+    Gemini's OpenAI-compatible endpoint), which does the batching and the retries. The
+    remote is only created on the first cache miss, so a fully cached run needs no API key.
+    Use as a context manager, or call `close()`.
+
+    `embed_documents` and `embed_query` make this usable wherever LangChain wants an
+    `Embeddings` (the semantic chunker). `hits` and `misses` add up the texts they served
+    from the cache and sent out. `embed` is the same lookup with the counts of one call.
 
     One instance can be shared between threads (e.g. by a web server): cache access is
     serialized by a lock, and API calls run outside it.
@@ -107,16 +89,16 @@ class Embedder:
         model: str,
         batch_size: int,
         cache_dir: Path,
-        client_factory: Callable[[], Any],
-        sleep: Callable[[float], None] = time.sleep,
+        remote_factory: Callable[[], Embeddings],
     ) -> None:
         if batch_size < 1:
             raise ValueError("batch_size must be at least 1")
         self.model = model
         self.batch_size = batch_size
-        self._client_factory = client_factory
-        self._client: Any = None
-        self._sleep = sleep
+        self.hits = 0
+        self.misses = 0
+        self._remote_factory = remote_factory
+        self._remote: Embeddings | None = None
         self._lock = threading.Lock()
         cache_dir.mkdir(parents=True, exist_ok=True)
         # The lock above makes sharing the connection between threads safe.
@@ -130,21 +112,11 @@ class Embedder:
 
     @classmethod
     def from_config(cls, config: Config) -> "Embedder":
-        def make_client() -> openai.OpenAI:
-            # The library's own retries are off, so they don't multiply with ours. Without a
-            # timeout of our own, a stalled connection would wait 10 minutes per attempt.
-            return openai.OpenAI(
-                api_key=config.require_api_key(),
-                base_url=API_BASE_URL,
-                max_retries=0,
-                timeout=config.embedding.request_timeout,
-            )
-
         return cls(
             model=config.embedding.model,
             batch_size=config.embedding.batch_size,
             cache_dir=config.paths.cache_dir,
-            client_factory=make_client,
+            remote_factory=lambda: make_remote(config),
         )
 
     def __enter__(self) -> "Embedder":
@@ -156,6 +128,16 @@ class Embedder:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        result = self.embed(texts)
+        with self._lock:
+            self.hits += result.hits
+            self.misses += result.misses
+        return result.vectors
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
 
     def embed(self, texts: Sequence[str], cache: bool = True) -> EmbedResult:
         """Return a vector for each text, calling the API only for uncached texts.
@@ -189,27 +171,12 @@ class Embedder:
         return EmbedResult([vectors[key] for key in keys], hits=hits, misses=len(missing))
 
     def _request(self, texts: list[str]) -> list[list[float]]:
-        """Embed one batch, retrying temporary errors with exponential backoff."""
+        """Embed one batch. The remote retries temporary errors itself."""
         with self._lock:
-            if self._client is None:
-                self._client = self._client_factory()
-        for attempt in range(MAX_RETRIES + 1):
-            try:
-                response = self._client.embeddings.create(model=self.model, input=texts)
-                break
-            except openai.OpenAIError as error:
-                if not is_retryable(error) or attempt == MAX_RETRIES:
-                    raise
-                delay = retry_delay(error, attempt)
-                logger.warning(
-                    "Embedding request failed (%s). Retry %d of %d in %.0f s",
-                    error,
-                    attempt + 1,
-                    MAX_RETRIES,
-                    delay,
-                )
-                self._sleep(delay)
-        return _vectors(response, len(texts))
+            if self._remote is None:
+                self._remote = self._remote_factory()
+            remote = self._remote
+        return _checked(remote.embed_documents(texts), len(texts))
 
     def _read(self, key: str) -> list[float] | None:
         with self._lock:
@@ -225,14 +192,11 @@ class Embedder:
             self._db.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?, ?)", rows)
 
 
-def _vectors(response: Any, expected: int) -> list[list[float]]:
-    """The response's vectors in input order. Anything unusable raises `EmbeddingError`,
-    so a bad reply is never cached."""
-    data = response.data or []
-    if len(data) != expected:
-        raise EmbeddingError(f"asked for {expected} embeddings, the API returned {len(data)}")
-    # Gemini sends `None` instead of 0 as the first item's index.
-    vectors = [item.embedding for item in sorted(data, key=lambda item: item.index or 0)]
+def _checked(vectors: list[list[float]], expected: int) -> list[list[float]]:
+    """The vectors if there is one usable vector per text. Anything else raises
+    `EmbeddingError`, so a bad reply is never cached."""
+    if len(vectors) != expected:
+        raise EmbeddingError(f"asked for {expected} embeddings, the API returned {len(vectors)}")
     if not all(vectors) or len({len(vector) for vector in vectors}) != 1:
         raise EmbeddingError("the API returned an empty embedding, or ones of different lengths")
     return vectors

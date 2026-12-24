@@ -8,7 +8,6 @@ from langchain_experimental.text_splitter import SemanticChunker
 
 from rag.config import ChunkingConfig
 from rag.ingest.chunkers import _HEADER_ANCHOR, HEADERS, split_recursive
-from rag.ingest.embed import Embedder
 
 # A fenced block runs from its opening fence line to a closing fence of the same kind, or
 # to the end of the text if it is never closed.
@@ -16,28 +15,6 @@ _FENCED_BLOCK = re.compile(
     r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)", re.MULTILINE | re.DOTALL
 )
 _HEADER_LINE = re.compile(rf"^(#{{1,{len(HEADERS)}}})[ \t]+(.+?)[ \t]*$", re.MULTILINE)
-
-
-class CachedEmbeddings(Embeddings):
-    """LangChain's `Embeddings` interface on top of the SQLite-cached `Embedder`.
-
-    The chunker re-embeds the same sentences on every run, so this serves them from the
-    cache. `hits` and `misses` add up the counts of every call, for the ingest summary.
-    """
-
-    def __init__(self, embedder: Embedder) -> None:
-        self._embedder = embedder
-        self.hits = 0
-        self.misses = 0
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        result = self._embedder.embed(texts)
-        self.hits += result.hits
-        self.misses += result.misses
-        return result.vectors
-
-    def embed_query(self, text: str) -> list[float]:
-        return self.embed_documents([text])[0]
 
 
 @dataclass

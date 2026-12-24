@@ -180,17 +180,16 @@ def run_ingest(config: Config, embedder: Embedder, reset: bool = False) -> Inges
         raise FileNotFoundError(
             f"no loadable .md or .pdf documents in {config.paths.docs_dir}; index left unchanged"
         )
-    # Only the semantic chunker embeds while chunking. Its cache counts join the summary.
-    sentence_embeddings = None
-    if strategy == "semantic":
-        from rag.ingest.semantic import CachedEmbeddings  # slow to import
-
-        sentence_embeddings = CachedEmbeddings(embedder)
+    # Only the semantic chunker embeds while chunking, through `embedder` itself. Its cache
+    # counts are what the embedder adds up meanwhile, and they join the summary.
+    hits_before, misses_before = embedder.hits, embedder.misses
     chunks = [
         chunk
         for document in loaded.documents
-        for chunk in chunk_document(document, config.chunking, sentence_embeddings)
+        for chunk in chunk_document(document, config.chunking, embedder)
     ]
+    sentence_hits = embedder.hits - hits_before
+    sentence_misses = embedder.misses - misses_before
     unique = deduplicate(chunks)
     embedded = embedder.embed([chunk.indexed_text for chunk in unique.kept])
     distinct = near_deduplicate(unique.kept, embedded.vectors, config.dedup.near_dup_threshold)
@@ -211,6 +210,6 @@ def run_ingest(config: Config, embedder: Embedder, reset: bool = False) -> Inges
         average_chunk_length=sum(lengths) / len(lengths) if lengths else 0.0,
         min_chunk_length=min(lengths, default=0),
         max_chunk_length=max(lengths, default=0),
-        cache_hits=embedded.hits + (sentence_embeddings.hits if sentence_embeddings else 0),
-        cache_misses=embedded.misses + (sentence_embeddings.misses if sentence_embeddings else 0),
+        cache_hits=embedded.hits + sentence_hits,
+        cache_misses=embedded.misses + sentence_misses,
     )
