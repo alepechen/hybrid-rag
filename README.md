@@ -1,6 +1,6 @@
 # rag-hybrid
 
-A small retrieval-augmented generation (RAG) system that answers questions about a folder of Markdown and PDF files. It searches by meaning (dense embeddings) and by keyword (BM25), merges the two rankings, reranks the results with a cross-encoder, and asks an LLM for a cited answer. If retrieval is too weak, it says it doesn't know without calling the LLM. Retrieval and generation are written by hand; the only LangChain packages used are `langchain-text-splitters` and, for semantic chunking, `langchain-experimental`.
+A small retrieval-augmented generation (RAG) system that answers questions about a folder of Markdown and PDF files. It searches by meaning (dense embeddings) and by keyword (BM25), merges the two rankings, reranks the results with a cross-encoder, and asks an LLM for a cited answer. If retrieval is too weak, it says it doesn't know without calling the LLM. Retrieval, fusion, the confidence gate, citation checks, dedup and evaluation are written by hand. LangChain is used only where a maintained package replaces code we would otherwise own: `langchain-text-splitters` for chunking, `langchain-experimental` for semantic chunking, `langchain-openai` for the chat and embedding clients (with their retries), and the Langfuse callback handler for tracing. There are no agents, no LangGraph and no chains, and no direct dependency on `langchain-community` or `langchain-classic`.
 
 ## Status
 
@@ -100,13 +100,13 @@ The project is an installable package with a `rag` command. Settings load into f
 
 ### Ingestion (Task 1)
 
-- **Loading:** reads `.md` and `.pdf` files, PDFs page by page. Unsupported files, unreadable files and PDFs with no text are logged and skipped.
-- **Chunking:** `fixed` uses sliding windows of characters. `headers` splits Markdown on `#`, `##` and `###`, records the header path, and splits long sections further. It keeps the original indentation, so code and YAML examples stay intact.
+- **Loading:** reads `.md` and `.pdf` files, PDFs page by page. These are the only supported file types: HTML, plain text and the rest are logged and skipped, as are unreadable files and PDFs with no text.
+- **Chunking:** sizes are in characters. `fixed` is the baseline: a plain sliding window (`CharacterTextSplitter` with an empty separator), so it cuts through words and code on purpose. `headers` splits Markdown on `#`, `##` and `###` with `ExperimentalMarkdownSyntaxTextSplitter` (pinned, because the class is experimental), joins the pieces of one section back together so a code block stays with its explanation, and splits long sections with `RecursiveCharacterTextSplitter`. The header line stays in the chunk, and `section` is the header path. Indentation is kept, so code and YAML examples stay intact. If that splitter loses text (an unclosed code fence makes it drop the rest of the file), the file is split without headers and a warning is logged. A code block longer than `chunk_size` is cut with no fence repair.
 - **Dedup:** drops chunks whose text matches an earlier one, ignoring case and whitespace.
-- **Embeddings:** sent in batches, with up to 3 retries, and cached in SQLite. Unchanged text isn't embedded again.
+- **Embeddings:** `OpenAIEmbeddings` sends batches of `embedding.batch_size` texts and retries temporary errors up to 6 times, as the server's `Retry-After` asks. In front of it, an SQLite cache keyed by model and exact text serves unchanged text, and each batch is cached as it arrives, so a failed ingest resumes where it stopped.
 - **Indexing:** each strategy has its own Chroma collection (`chunks_fixed`, `chunks_headers`, `chunks_semantic`). Chunk IDs come from the strategy, file and position, so re-ingesting unchanged files gives the same IDs.
 
-After every `rag ingest`, the collection holds exactly that run's chunks: records of deleted files, and of chunks that no longer exist, are removed (the summary prints how many). `--reset` additionally recreates the collection from scratch. If `data/docs/` has nothing to load, ingest stops with an error and leaves the index unchanged. Symlinks that point outside `data/docs/` are skipped. Each embedding request times out after `embedding.request_timeout` (60 s) and is then retried; retries follow the server's `Retry-After` header when it sends one.
+After every `rag ingest`, the collection holds exactly that run's chunks: records of deleted files, and of chunks that no longer exist, are removed (the summary prints how many). `--reset` additionally recreates the collection from scratch. If `data/docs/` has nothing to load, ingest stops with an error and leaves the index unchanged. Symlinks that point outside `data/docs/` are skipped. Each embedding request times out after `embedding.request_timeout` (60 s) and is then retried.
 
 ### Chunking and dedup upgrades (Task 7)
 
@@ -179,7 +179,7 @@ The reranker runs on the CPU in float32. On the arm64 Mac used for development (
 
 1. **Gate:** if confidence is below `reranker.min_confidence`, or nothing is retrieved, the LLM isn't called. The reply is `I don't know based on the provided documents.` with up to 3 places to check.
 2. **Prompt:** the retrieved chunks are numbered from `[1]`, each labelled with its file and section or page and wrapped in `<block id="n">` … `</block>`. Any `<block` or `</block` inside a chunk is escaped, so a document can't fake a block of its own. The system prompt tells the model to use only these blocks, to treat their text as material rather than instructions, to cite them, copy identifiers exactly and answer in at most 6 sentences.
-3. **LLM call:** one request to `gemini-3.8-flash` at temperature 0 with `reasoning_effort: none`. Each request times out after `generation.request_timeout` (60 s). Connection, timeout, rate-limit and server errors are retried once, after 1 second or as long as the server's `Retry-After` asks; other API errors aren't retried. A reply that stopped for any reason other than finishing (the token limit, or Gemini's safety or recitation filter) is an error, never an answer.
+3. **LLM call:** one `ChatOpenAI` request (`langchain-openai`, pointed at the provider's OpenAI-compatible endpoint) at temperature 0, with `max_tokens` sent in `extra_body` because not every provider accepts `max_completion_tokens`. Each attempt times out after `generation.request_timeout` (60 s). Connection, timeout, rate-limit and server errors are retried once by the SDK, which honours the server's `Retry-After`; other API errors aren't retried. The API service answers 503 for an exhausted rate limit and 504 for a timeout. Cohere accepts only `omit`, `none` and `high` as `reasoning_effort`, and the config rejects other values for it. A reply that stopped for any reason other than finishing (the token limit, or the provider's safety or recitation filter) is an error, never an answer.
 4. **Status:** a reply starting with `I don't know` (in any case, with a straight or curly apostrophe) is marked `insufficient_context`; any other reply is `answered`.
 5. **Output:** the answer, the sources and the confidence. When the LLM is called, every chunk sent to it is listed, whether or not the answer cites it.
 
@@ -226,8 +226,11 @@ Tracing is optional. Without Langfuse keys, nothing is sent, nothing connects to
 
 **What a trace holds:**
 
-- One trace per `rag ask` and per eval question. The root span is `answer` (or `retrieve` with `--retrieve-only`). Under it are `dense`, `sparse`, `fusion`, `rerank` and `confidence_gate`, each timed, with the question, chunk IDs, sources, ranks and scores.
-- The LLM call, with the model, prompt, reply, input and output tokens, latency and `finish_reason`.
+- One trace per `rag ask`, per API `/v1/ask` request and per eval question. The root span is `ask`. Under it are one `retrieve` span, with the question, chunk IDs, sources, ranks, scores and confidence, and one generation for each model call: the answer and, with `--verify`, each judge call. The root span's output is the answer, status, confidence and sources. With `--retrieve-only` the trace is the `retrieve` span alone.
+- Each generation shows the model, prompt, reply, input and output tokens and latency. They come from LangChain's Langfuse `CallbackHandler`, a new one for each call.
+- The API reads the trace ID from the request's root span, so parallel requests get their own traces.
+- A Langfuse outage is logged and never fails or delays a request.
+- LangSmith is turned off at startup (`LANGSMITH_TRACING`, `LANGCHAIN_TRACING_V2` and two similar variables are set to `false`), so LangChain never sends prompts or document text to it, whatever the environment says.
 - Metadata: the config hash and the git commit. Tags are `cli` or `eval`. An eval run uses its start time (also the name of its result files) as the Langfuse session ID, and each trace carries its question ID.
 - Traces are flushed before the command exits, including after an error.
 
@@ -237,15 +240,15 @@ Tracing is optional. Without Langfuse keys, nothing is sent, nothing connects to
 
 | Field         | Value                                                                        |
 | ------------- | ---------------------------------------------------------------------------- |
-| Model name    | `gemini-3.8-flash` (the value of `generation.model`)                         |
-| Match pattern | `(?i)^gemini-3\.8-flash$` (it must match that exact string)                  |
+| Model name    | `gemini-3.5-flash-lite` (the value of `generation.model`)                    |
+| Match pattern | `(?i)^gemini-3\.5-flash-lite$` (it must match that exact string)             |
 | Input price   | `0.00` USD per 1M tokens (placeholder: the free tier is not billed)          |
 | Output price  | `0.00` USD per 1M tokens (placeholder; thinking tokens are priced as output) |
 | Tokenizer     | None. The API reports its own token counts                                   |
 
 Replace the placeholders with the prices on Google's pricing page if you move to a paid tier. A new definition applies only to traces created after it. If you change `generation.model`, update the match pattern too.
 
-**Task 5 token check:** not run yet. The earlier note (about 440 hidden thinking tokens on a 36-token answer, with `reasoning_effort: none` as the fix) came from one manual call. The trace of each of the 3 manual questions shows its output tokens, and any reasoning tokens Gemini reports, so run them with tracing on and record the numbers here.
+**Token check:** the current config uses `generation.reasoning_effort: low` with `generation.max_tokens: 600`. An earlier manual call showed about 440 hidden thinking tokens on a 36-token answer, which is why `max_tokens` can run out. On a 5-question golden sample (`rag eval --suite golden --limit 5`), `none` made the answers worse than `low` (one false refusal and a lower correctness score), so `low` stays. The generations in a trace show the output tokens, and any reasoning tokens the API reports, so check them there if answers get cut off. The judge has its own limit, `judge.max_tokens: 4000`: at 1500 the judge's reply was cut off on some questions, and the error message names `generation.max_tokens` even then.
 
 ## Design decisions
 
@@ -260,7 +263,7 @@ Replace the placeholders with the prices on Google's pricing page if you move to
 
 ## Testing
 
-Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, LLM and reranker models, so they need no API key. The latest development run had 494 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
+Tests cover ingestion, retrieval, generation, configuration and the CLI. They use fakes for the embedding, chat and reranker models, and the chat and embedding clients are also run for real against a fake HTTP server (`httpx.MockTransport`), so they need no API key. Tracing is tested with an in-memory span exporter. The latest development run had 482 passing tests and a clean lint check on Python 3.13.3; Python 3.11 hasn't been tested.
 
 ## Results
 
@@ -330,12 +333,12 @@ All three strategies were run on the 53-question golden set (45 answerable), ret
 - **Questions are cached:** each question's embedding is stored in `data/cache/` with the chunks', so repeated eval runs don't pay for it again. A future API should create its `Retriever` with `cache_questions=False`, so users' questions aren't kept on disk.
 - **PDF structure:** PDFs have no reliable headers, so the `headers` strategy splits them recursively page by page, with no section path.
 - **Duplicates:** exact duplicates are chunks with the same text after lowercasing and collapsing whitespace. Near-duplicates use a 0.95 cosine threshold on embeddings that include the source and section, which is untuned. Dedup only compares chunks within one ingest run.
-- **Semantic chunking:** `langchain-experimental` is unmaintained, so it is pinned to 0.4.2. Text without sentence punctuation (tables, lists) comes out as long chunks that are split by size. The semantic strategy has not been evaluated yet.
+- **Semantic chunking:** `langchain-experimental` is unmaintained, so it is pinned to 0.4.2. It also pulls in the archived `langchain-community`, from which it uses one maths helper. Copying that splitter into the repo would remove both packages; it is left as a follow-up. Text without sentence punctuation (tables, lists) comes out as long chunks that are split by size. The semantic strategy has not been evaluated yet.
 - **Refusal JSON:** the `found` and `missing` lists are the model's own words, so they can be wrong or vague. Only the file names are checked, against the context. A broken JSON reply that doesn't start with `I don't know` is shown as an answer, with a no-citation warning.
 - **Confidence weights and completeness:** the weights (0.5, 0.3, 0.2) are guesses, not tuned on labelled answers, which needs the Task 9 golden set. Completeness is keyword overlap, so it checks that each part of the question is mentioned, not that it is answered correctly, and a correct answer that paraphrases the question scores low.
 - **Citations:** the check is deterministic, so it can't tell whether a cited block supports its sentence. Sentences are split with a simple regex, so an abbreviation such as "e.g." ends one, and a sentence with no letters or digits is not counted. A refusal is not checked.
 - **Refusal detection:** the status depends on the reply starting with exactly `I don't know`.
-- **Token limit:** by default Gemini spent about 440 hidden "thinking" tokens on a 36-token answer, which could use up `max_tokens: 600`. `generation.reasoning_effort: none` turns thinking off (`minimal` is rejected by the endpoint). An empty reply, or one cut off at the limit, is now an error with a warning and is never shown as an answer.
+- **Token limit:** Gemini spends hidden "thinking" tokens, which count towards `max_tokens`. The config uses `reasoning_effort: low` with `generation.max_tokens: 600` for the answer, and `judge.max_tokens: 4000` for the judge, whose reply was cut off at 1500. `generation.reasoning_effort: none` turns thinking off (`minimal` is rejected by the endpoint) but gave worse answers on a small sample. An empty reply, or one cut off at the limit, is an error with a warning and is never shown as an answer. The error text always says `generation.max_tokens`, also when the judge's reply was the one cut off.
 - **Small evaluation set:** 15 questions, 13 of them scored for retrieval, written by one person from the same documents they test. The `unanswerable` questions are only 2, and one (GraphQL) scored a retrieval confidence of 0.56 in a quick check, above the 0.30 gate.
 - **Tracing sends data out:** with keys set, questions, answers and the first `tracing.chunk_text_chars` characters of each chunk go to Langfuse Cloud. Set it to `0` to keep chunk text out.
 - **One provider:** only Gemini is supported. Development used a free-tier key, whose rate limits can slow ingestion.
