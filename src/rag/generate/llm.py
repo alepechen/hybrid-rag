@@ -1,25 +1,27 @@
-"""Gemini chat completion call (Task 3)."""
+"""The chat model: a `ChatOpenAI` client for any OpenAI-compatible provider, and reply checks."""
 
 import logging
-import threading
-import time
-from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import httpx
 import openai
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from rag import tracing
 from rag.config import Config, GenerationConfig
-from rag.ingest.embed import is_retryable, retry_delay
+
+if TYPE_CHECKING:
+    from langchain_openai import ChatOpenAI
 
 logger = logging.getLogger(__name__)
 
-MAX_RETRIES = 1  # the plan asks for a single retry
+# The SDK retries a temporary error this many times, waiting as the server's `Retry-After`
+# asks. `timeout` applies to each attempt, so the worst case is about
+# (MAX_RETRIES + 1) * timeout plus the waits (the SDK honours `Retry-After` up to 2 minutes).
+MAX_RETRIES = 1
 
-
-class LLMError(Exception):
-    """The API call succeeded, but the reply has no text or was cut off."""
-
+# HTTP statuses that can succeed on a second try, as well as every 5xx: request timeout,
+# conflict and rate limit. Others, such as 401 for a bad API key, fail at once.
+RETRYABLE_STATUSES = frozenset({408, 409, 429})
 
 # Finish reasons that mean the model ended its reply itself. Gemini's OpenAI-compatible
 # endpoint reports a safety or recitation stop as "content_filter", often after part of
@@ -27,97 +29,75 @@ class LLMError(Exception):
 COMPLETE_FINISH_REASONS = frozenset({"stop", None})
 
 
-class LLM:
-    """Sends one system prompt and one user message to the chat model.
+class LLMError(Exception):
+    """The API call succeeded, but the reply has no text or was cut off."""
 
-    The API client is only created on the first call, so a question that the confidence
-    gate refuses needs no client.
+
+def is_retryable(error: Exception) -> bool:
+    """Whether a failed API call can succeed if it is sent again."""
+    if isinstance(error, openai.APIConnectionError):  # includes timeouts
+        return True
+    return isinstance(error, openai.APIStatusError) and (
+        error.status_code in RETRYABLE_STATUSES or error.status_code >= 500
+    )
+
+
+def make_chat(
+    config: Config,
+    settings: GenerationConfig | None = None,
+    http_client: httpx.Client | None = None,
+) -> "ChatOpenAI":
+    """A chat client for `settings` (default: `config.generation`).
+
+    The API key is read when the first request is sent, so a question that the confidence
+    gate refuses needs no key. `max_tokens` goes in `extra_body`: `ChatOpenAI` would rename
+    it `max_completion_tokens`, which not every provider accepts. `http_client` is for tests.
     """
+    from langchain_openai import ChatOpenAI
 
-    def __init__(
-        self,
-        settings: GenerationConfig,
-        client_factory: Callable[[], Any],
-        sleep: Callable[[float], None] = time.sleep,
-    ) -> None:
-        self.settings = settings
-        self._client_factory = client_factory
-        self._client: Any = None
-        self._client_lock = threading.Lock()
-        self._sleep = sleep
-
-    @classmethod
-    def from_config(cls, config: Config) -> "LLM":
-        def make_client() -> Any:
-            # The library's own retries are off, so that ours are the only ones.
-            return tracing.get_llm_client(
-                max_retries=0,
-                api_key=config.require_api_key(config.generation.api_key_env),
-                timeout=config.generation.request_timeout,
-                base_url=config.generation.base_url,
-            )
-
-        return cls(config.generation, client_factory=make_client)
-
-    def complete(self, system: str, user: str) -> str:
-        """Return the model's reply, without surrounding whitespace.
-
-        A temporary error (connection, timeout, rate limit or server) is retried once.
-        Others, such as a bad API key, fail at once, because a retry cannot fix them.
-        """
-        with self._client_lock:
-            if self._client is None:
-                self._client = self._client_factory()
-        for attempt in range(MAX_RETRIES + 1):
-            try:
-                extra = (
-                    {}
-                    if self.settings.reasoning_effort == "omit"
-                    else {"reasoning_effort": self.settings.reasoning_effort}
-                )
-                response = self._client.chat.completions.create(
-                    model=self.settings.model,
-                    messages=[
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                    temperature=self.settings.temperature,
-                    max_tokens=self.settings.max_tokens,
-                    **extra,
-                )
-                break
-            except openai.OpenAIError as error:
-                if not is_retryable(error) or attempt == MAX_RETRIES:
-                    raise
-                delay = retry_delay(error, attempt)
-                logger.warning("LLM request failed (%s). Retrying in %.0f s", error, delay)
-                self._sleep(delay)
-        return _reply_text(response)
+    settings = settings or config.generation
+    extra: dict[str, Any] = {}
+    if settings.reasoning_effort != "omit":
+        extra["reasoning_effort"] = settings.reasoning_effort
+    return ChatOpenAI(
+        model=settings.model,
+        base_url=settings.base_url,
+        api_key=lambda: config.require_api_key(settings.api_key_env),
+        temperature=settings.temperature,
+        timeout=settings.request_timeout,
+        max_retries=MAX_RETRIES,
+        extra_body={"max_tokens": settings.max_tokens},
+        http_client=http_client,
+        **extra,
+    )
 
 
-def _reply_text(response: Any) -> str:
-    """The first choice's text. An empty or cut-off reply is an error, never an answer.
+def complete(chat: Any, system: str, user: str) -> str:
+    """Send one system prompt and one user message; return the reply without surrounding space."""
+    return reply_text(chat.invoke([SystemMessage(system), HumanMessage(user)]))
+
+
+def reply_text(message: BaseMessage) -> str:
+    """The reply's text. An empty or cut-off reply is an error, never an answer.
 
     Cut off means stopped by the token limit, by a content filter, or for any other
     reason than the model finishing its reply.
     """
-    if not response.choices:
-        raise LLMError("the model returned no choices")
-    choice = response.choices[0]
-    text = (choice.message.content or "").strip()
-    if choice.finish_reason == "length":
-        message = "the reply was cut off at generation.max_tokens"
+    text = (message.text or "").strip()
+    finish_reason = message.response_metadata.get("finish_reason")
+    if finish_reason == "length":
+        problem = "the reply was cut off at generation.max_tokens"
         if not text:
-            message = "the reply is empty: generation.max_tokens ran out before any text"
-        logger.warning("%s. Raise max_tokens or lower reasoning_effort", message)
-        raise LLMError(message)
-    if choice.finish_reason not in COMPLETE_FINISH_REASONS:
-        message = f"the reply was stopped early (finish reason: {choice.finish_reason})"
-        if choice.finish_reason == "content_filter":
-            message += ", by the provider's safety or recitation filter"
-        logger.warning("%s", message)
-        raise LLMError(message)
-    if not text:
+            problem = "the reply is empty: generation.max_tokens ran out before any text"
+        logger.warning("%s. Raise max_tokens or lower reasoning_effort", problem)
+        raise LLMError(problem)
+    if finish_reason not in COMPLETE_FINISH_REASONS:
+        problem = f"the reply was stopped early (finish reason: {finish_reason})"
+        if finish_reason == "content_filter":
+            problem += ", by the provider's safety or recitation filter"
+        logger.warning("%s", problem)
+        raise LLMError(problem)
+    if not text:  # a null reply arrives as ""
         logger.warning("The model returned an empty reply")
-        raise LLMError(f"the model returned no text (finish reason: {choice.finish_reason})")
+        raise LLMError(f"the model returned no text (finish reason: {finish_reason})")
     return text

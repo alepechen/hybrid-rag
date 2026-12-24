@@ -17,6 +17,7 @@ from typing import Any
 import openai
 
 from rag.config import API_BASE_URL, Config
+from rag.generate.llm import is_retryable
 
 logger = logging.getLogger(__name__)
 
@@ -28,22 +29,10 @@ BACKOFF_SECONDS = 1.0  # doubles after each failed attempt: 1 s, 2 s, 4 s
 MAX_SERVER_DELAY_SECONDS = 90.0  # never sleep longer than this on the server's advice
 # Gemini's rate-limit errors say how long to wait, e.g. "Please retry in 59.5s."
 _RETRY_HINT = re.compile(r"retry in (\d+(?:\.\d+)?)s", re.IGNORECASE)
-# HTTP statuses that can succeed on a second try, as well as every 5xx: request timeout,
-# conflict and rate limit. Others, such as 401 for a bad API key, fail at once.
-RETRYABLE_STATUSES = frozenset({408, 409, 429})
 
 
 class EmbeddingError(openai.OpenAIError):
     """The API answered, but not with one usable vector per text."""
-
-
-def is_retryable(error: Exception) -> bool:
-    """Whether a failed API call can succeed if it is sent again."""
-    if isinstance(error, openai.APIConnectionError):  # includes timeouts
-        return True
-    return isinstance(error, openai.APIStatusError) and (
-        error.status_code in RETRYABLE_STATUSES or error.status_code >= 500
-    )
 
 
 def _parse_retry_after(value: str) -> float | None:

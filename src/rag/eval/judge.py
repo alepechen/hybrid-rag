@@ -3,11 +3,11 @@
 import json
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any, Protocol
+from typing import Any
 
 from rag.config import Config
 from rag.generate.citations import cited_sentences
-from rag.generate.llm import LLM
+from rag.generate.llm import complete, make_chat
 from rag.models import Answer
 
 CORRECTNESS = """\
@@ -34,13 +34,9 @@ class JudgeError(Exception):
     """The judge did not return the expected JSON, even after one retry."""
 
 
-class Completer(Protocol):
-    def complete(self, system: str, user: str) -> str: ...
-
-
 class Judge:
-    def __init__(self, llm: Completer) -> None:
-        self._llm = llm
+    def __init__(self, chat: Any) -> None:
+        self._chat = chat
 
     @classmethod
     def from_config(cls, config: Config) -> "Judge":
@@ -54,7 +50,7 @@ class Judge:
             base_url=config.judge.base_url,
             api_key_env=config.judge.api_key_env,
         )
-        return cls(LLM.from_config(replace(config, generation=settings)))
+        return cls(make_chat(config, settings))
 
     def correctness(self, question: str, reference_answer: str, answer: str) -> int:
         """0 (wrong), 1 (partly right) or 2 (right)."""
@@ -79,7 +75,7 @@ class Judge:
         """
         for attempt in range(2):
             prompt = user if attempt == 0 else f"{user}\n\n{RETRY_REMINDER}"
-            reply = self._llm.complete(system, prompt)
+            reply = complete(self._chat, system, prompt)
             try:
                 # Decode the first object only, so text before or after it does not matter.
                 value, _ = json.JSONDecoder().raw_decode(reply[reply.index("{") :])

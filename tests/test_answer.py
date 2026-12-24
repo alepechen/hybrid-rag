@@ -2,6 +2,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fake_chat import FakeChat
 
 from rag.config import Config, load_config
 from rag.generate.answer import REFUSAL, answer
@@ -22,16 +23,6 @@ class FakeRetriever:
         return self.result
 
 
-class FakeLLM:
-    def __init__(self, reply: str = "It is 3 [1].") -> None:
-        self.reply = reply
-        self.calls: list[tuple[str, str]] = []
-
-    def complete(self, system: str, user: str) -> str:
-        self.calls.append((system, user))
-        return self.reply
-
-
 @pytest.fixture
 def config(config_path: Path) -> Config:
     config = load_config(config_path)
@@ -48,7 +39,7 @@ def scored(source: str, section: str | None = None, page: int | None = None) -> 
 def test_low_confidence_refuses_without_calling_the_llm(config: Config) -> None:
     chunks = [scored(name) for name in ["a.md", "b.md", "c.md", "d.md"]]
     retriever = FakeRetriever(RetrievalResult(chunks, 0.49))
-    llm = FakeLLM()
+    llm = FakeChat()
 
     result = answer(QUESTION, config, retriever, llm)
 
@@ -71,7 +62,7 @@ def test_confidence_at_or_above_the_threshold_calls_the_llm(
     config: Config, confidence: float
 ) -> None:
     chunks = [scored("a.md")]
-    llm = FakeLLM()
+    llm = FakeChat()
 
     result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, confidence)), llm)
 
@@ -109,15 +100,15 @@ def test_status_depends_on_how_the_reply_starts(config: Config, reply: str, stat
     chunks = [scored(name) for name in ["a.md", "b.md", "c.md", "d.md"]]
     retriever = FakeRetriever(RetrievalResult(chunks, 0.9))
 
-    result = answer(QUESTION, config, retriever, FakeLLM(reply))
+    result = answer(QUESTION, config, retriever, FakeChat(reply))
 
-    assert (result.status, result.text) == (status, reply)
+    assert (result.status, result.text) == (status, reply.strip())  # the reply is stripped
     assert result.sources == chunks  # everything sent, even when the model refuses
 
 
 def test_no_chunks_refuses_even_with_a_zero_threshold(config: Config) -> None:
     config = replace(config, reranker=replace(config.reranker, min_confidence=0.0))
-    llm = FakeLLM()
+    llm = FakeChat()
 
     result = answer(QUESTION, config, FakeRetriever(RetrievalResult([], 0.0)), llm)
 
@@ -134,7 +125,7 @@ def test_refusal_lists_each_place_once_in_retrieval_order(config: Config) -> Non
         scored("c.md", "Usage"),
     ]
 
-    result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.1)), FakeLLM())
+    result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.1)), FakeChat())
 
     assert [id(s) for s in result.sources] == [id(chunks[i]) for i in (0, 2, 3)]
 
@@ -143,7 +134,7 @@ def test_answer_cites_only_valid_blocks_and_fills_citations_and_warnings(config:
     chunks = [scored("a.md"), scored("b.md"), scored("c.md")]
     reply = "It is 3 [2][9]. It is 4 [7]. It is 5."
 
-    result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeLLM(reply))
+    result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeChat(reply))
 
     assert result.text == "It is 3 [2]. It is 4. It is 5."
     assert result.citations == [2]
@@ -158,7 +149,10 @@ def test_answer_cites_only_valid_blocks_and_fills_citations_and_warnings(config:
 
 def test_answer_without_citations_scores_zero_citation_coverage(config: Config) -> None:
     result = answer(
-        QUESTION, config, FakeRetriever(RetrievalResult([scored("a.md")], 0.8)), FakeLLM("It is 3.")
+        QUESTION,
+        config,
+        FakeRetriever(RetrievalResult([scored("a.md")], 0.8)),
+        FakeChat("It is 3."),
     )
 
     assert (result.status, result.citations) == ("answered", [])
@@ -169,7 +163,7 @@ def test_answer_without_citations_scores_zero_citation_coverage(config: Config) 
 
 def test_llm_refusal_is_not_checked_for_citations(config: Config) -> None:
     result = answer(
-        QUESTION, config, FakeRetriever(RetrievalResult([scored("a.md")], 0.8)), FakeLLM(REFUSAL)
+        QUESTION, config, FakeRetriever(RetrievalResult([scored("a.md")], 0.8)), FakeChat(REFUSAL)
     )
 
     assert (result.status, result.warnings, result.confidence) == ("insufficient_context", [], 0.8)
@@ -186,7 +180,7 @@ def test_json_refusal_fills_the_structure_and_drops_unknown_files(config: Config
     chunks = [scored("a.md"), scored("b.md")]
 
     result = answer(
-        QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeLLM(REFUSAL_JSON)
+        QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeChat(REFUSAL_JSON)
     )
 
     assert (result.status, result.text, result.confidence) == ("insufficient_context", REFUSAL, 0.8)
@@ -202,7 +196,7 @@ def test_json_refusal_with_no_known_files_falls_back_to_the_closest_places(confi
     reply = '{"found": [], "missing": ["x"], "check_manually": ["ghost.md"]}'
     chunks = [scored("a.md", "Setup"), scored("a.md", "Usage"), scored("b.md")]
 
-    result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeLLM(reply))
+    result = answer(QUESTION, config, FakeRetriever(RetrievalResult(chunks, 0.8)), FakeChat(reply))
 
     assert result.refusal["check_manually"] == ["a.md", "b.md"]
 
@@ -211,7 +205,7 @@ def test_fenced_json_refusal_is_accepted(config: Config) -> None:
     reply = f"```json\n{REFUSAL_JSON}\n```"
 
     result = answer(
-        QUESTION, config, FakeRetriever(RetrievalResult([scored("b.md")], 0.8)), FakeLLM(reply)
+        QUESTION, config, FakeRetriever(RetrievalResult([scored("b.md")], 0.8)), FakeChat(reply)
     )
 
     assert result.status == "insufficient_context" and result.refusal is not None
@@ -221,8 +215,8 @@ def test_invalid_refusal_json_falls_back_to_the_string_check(config: Config) -> 
     retriever = FakeRetriever(RetrievalResult([scored("a.md")], 0.8))
     old_style = "I don't know. Maybe " + '{"found": 1}.'
 
-    refused = answer(QUESTION, config, retriever, FakeLLM(old_style))
-    broken = answer(QUESTION, config, retriever, FakeLLM('{"found": [}'))
+    refused = answer(QUESTION, config, retriever, FakeChat(old_style))
+    broken = answer(QUESTION, config, retriever, FakeChat('{"found": [}'))
 
     assert (refused.status, refused.text, refused.refusal) == (
         "insufficient_context",
@@ -235,7 +229,7 @@ def test_invalid_refusal_json_falls_back_to_the_string_check(config: Config) -> 
 
 
 def test_without_a_retrieval_confidence_the_gate_only_needs_chunks(config: Config) -> None:
-    llm = FakeLLM("It is 3 [1].")
+    llm = FakeChat("It is 3 [1].")
 
     result = answer(QUESTION, config, FakeRetriever(RetrievalResult([scored("a.md")], None)), llm)
 
@@ -247,7 +241,7 @@ def test_without_a_retrieval_confidence_the_gate_only_needs_chunks(config: Confi
 
 
 def test_without_a_retrieval_confidence_no_chunks_still_refuses(config: Config) -> None:
-    llm = FakeLLM()
+    llm = FakeChat()
 
     result = answer(QUESTION, config, FakeRetriever(RetrievalResult([], None)), llm)
 

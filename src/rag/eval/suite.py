@@ -15,8 +15,7 @@ from rag.config import Config
 from rag.eval.judge import Judge, JudgeError, check_each_citation
 from rag.eval.metrics import K, score_question
 from rag.eval.questions import QUESTION_TYPES, Question
-from rag.generate.llm import LLMError
-from rag.ingest.embed import is_retryable
+from rag.generate.llm import LLMError, is_retryable
 from rag.models import Answer
 from rag.retrieve.pipeline import RetrievalResult
 

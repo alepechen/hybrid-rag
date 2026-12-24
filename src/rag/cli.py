@@ -237,7 +237,7 @@ def _ask(
 
     from rag.eval.judge import Judge, JudgeError, verify_citations
     from rag.generate.answer import answer
-    from rag.generate.llm import LLM, LLMError
+    from rag.generate.llm import LLMError, make_chat
     from rag.ingest.index import CollectionNotFoundError
     from rag.retrieve.pipeline import Retriever
 
@@ -256,7 +256,7 @@ def _ask(
                 _print_retrieval(config, retriever, question, debug)
                 _print_trace_url(debug)
             else:
-                result = answer(question, config, retriever, LLM.from_config(config))
+                result = answer(question, config, retriever, make_chat(config))
                 if verify:
                     verify_citations(result, Judge.from_config(config))
                 if as_json:
@@ -293,7 +293,7 @@ def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
     from rag.eval.questions import golden_problems, load_questions, validate_questions
     from rag.eval.runner import run_end_to_end, run_matrix, write_results
     from rag.generate.answer import answer
-    from rag.generate.llm import LLM, LLMError
+    from rag.generate.llm import LLMError, make_chat
     from rag.ingest.index import CollectionNotFoundError
     from rag.retrieve.pipeline import Retriever
 
@@ -329,11 +329,11 @@ def _eval(config: Config, validate_only: bool, retrieval_only: bool) -> int:
             rows = None
             if not retrieval_only:
                 print("End to end:", file=sys.stderr)
-                llm = LLM.from_config(config)
+                chat = make_chat(config)
                 rows = run_end_to_end(
                     config,
                     questions,
-                    lambda question: answer(question, config, retriever, llm),
+                    lambda question: answer(question, config, retriever, chat),
                     progress,
                 )
     except (
@@ -385,7 +385,7 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
         write_suite,
     )
     from rag.generate.answer import answer
-    from rag.generate.llm import LLM, LLMError
+    from rag.generate.llm import LLMError, make_chat
     from rag.ingest.index import CollectionNotFoundError
     from rag.retrieve.pipeline import Retriever
 
@@ -429,12 +429,12 @@ def _eval_golden(config: Config, args: argparse.Namespace) -> int:
         config.require_api_key(config.generation.api_key_env)
         config.require_api_key(config.judge.api_key_env)
         with Retriever(config) as retriever:
-            llm = LLM.from_config(config)
+            chat = make_chat(config)
             tracing.set_run("eval", session_id=session)
             run_suite(
                 questions,
                 retriever,
-                lambda question, recording: answer(question, config, recording, llm),
+                lambda question, recording: answer(question, config, recording, chat),
                 Judge.from_config(config),
                 progress,
                 rows,

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from fake_chat import FakeChat
 
 from rag.cli import format_answer, main
 from rag.generate import llm as llm_module
@@ -102,14 +103,13 @@ def replies(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str | Ex
     """What the fake LLM returns or raises, in turn. Retrieval is faked too."""
     queue: list[str | Exception] = []
 
-    def complete(self, system: str, user: str) -> str:
-        outcome = queue.pop(0)
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
+    def make_chat(config):
+        chat = FakeChat()
+        chat.replies = queue  # popped by each call, so a test can add replies and errors
+        return chat
 
     monkeypatch.setattr(pipeline, "Retriever", FakeRetriever)
-    monkeypatch.setattr(llm_module.LLM, "complete", complete)
+    monkeypatch.setattr(llm_module, "make_chat", make_chat)
     return queue
 
 

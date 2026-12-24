@@ -125,6 +125,18 @@ def test_bad_config_gives_clear_error(config_path: Path, old: str, new: str, mes
         load_config(config_path)
 
 
+@pytest.mark.parametrize("effort", ["low", "medium"])
+def test_cohere_rejects_reasoning_efforts_it_does_not_accept(
+    config_path: Path, effort: str
+) -> None:
+    text = config_path.read_text().replace("reasoning_effort: omit", f"reasoning_effort: {effort}")
+
+    config_path.write_text(text)
+
+    with pytest.raises(ConfigError, match=r"judge.reasoning_effort must be one of .* for Cohere"):
+        load_config(config_path)
+
+
 def test_missing_api_key_fails_only_when_required(config_path: Path) -> None:
     config = load_config(config_path)
 

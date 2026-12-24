@@ -6,14 +6,13 @@ import threading
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import openai
 from fastapi import HTTPException
 
 from rag.config import STRATEGIES, Config, ConfigError
 from rag.eval.judge import Judge
-from rag.generate.llm import LLM
 from rag.ingest.embed import Embedder
 from rag.ingest.index import CollectionNotFoundError, open_client, open_collection, run_ingest
 from rag.retrieve.pipeline import Retriever
@@ -29,7 +28,7 @@ class Services:
 
     config: Config
     retriever: Retriever
-    llm: LLM
+    chat: Any
     # Made on the first `verify` request, so a service that never verifies needs no judge.
     judge: Judge | None = None
     # One ingest at a time: two would write the same collections and the same files.

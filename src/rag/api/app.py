@@ -16,7 +16,7 @@ from rag.api.services import Services, ingest_upload, list_documents, upload_nam
 from rag.config import Config, ConfigError, apply_overrides, load_config
 from rag.eval.judge import Judge, JudgeError, verify_citations
 from rag.generate.answer import answer
-from rag.generate.llm import LLM, LLMError
+from rag.generate.llm import LLMError, make_chat
 from rag.ingest.index import CollectionNotFoundError
 from rag.retrieve.pipeline import Retriever
 from rag.serialize import answer_to_dict
@@ -32,7 +32,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         tracing.set_run("api")
         # Questions of the service's users are not written to the on-disk embedding cache.
         retriever = Retriever(cfg, cache_questions=False)
-        app.state.services = Services(cfg, retriever, LLM.from_config(cfg))
+        app.state.services = Services(cfg, retriever, make_chat(cfg))
         try:
             warm_up(retriever, cfg)
             yield
@@ -54,7 +54,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         services = services_of(request)
         cfg = apply_overrides(services.config, strategy=body.strategy, mode=body.mode)
         try:
-            result = answer(body.question, cfg, services.retriever, services.llm)
+            result = answer(body.question, cfg, services.retriever, services.chat)
             trace_id = tracing.current_trace_id()
             if body.verify:
                 if services.judge is None:
@@ -62,6 +62,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 verify_citations(result, services.judge)
         except CollectionNotFoundError as error:
             raise HTTPException(409, str(error)) from error
+        except openai.APITimeoutError as error:
+            raise HTTPException(504, f"the language model timed out: {error}") from error
+        except openai.RateLimitError as error:
+            raise HTTPException(503, f"the language model is rate limited: {error}") from error
         except (LLMError, JudgeError, openai.OpenAIError) as error:
             raise HTTPException(502, f"the language model failed: {error}") from error
         except ConfigError as error:

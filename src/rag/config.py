@@ -13,6 +13,7 @@ MODES = ("hybrid", "dense", "sparse")
 # Gemini's OpenAI-compatible endpoint rejects "minimal"; "none" turns thinking off.
 # "omit" leaves the parameter out of the request, for providers that reject it.
 REASONING_EFFORTS = ("omit", "none", "low", "medium", "high")
+COHERE_EFFORTS = ("omit", "none", "high")
 API_KEY_VAR = "GEMINI_KEY"
 LANGFUSE_VARS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
 TRACING_MODES = ("auto", True, False)
@@ -189,6 +190,14 @@ def _validate(config: Config) -> None:
         raise ConfigError(f"generation.reasoning_effort must be one of {REASONING_EFFORTS}")
     if config.judge.reasoning_effort not in REASONING_EFFORTS:
         raise ConfigError(f"judge.reasoning_effort must be one of {REASONING_EFFORTS}")
+    for name in ("generation", "judge"):
+        section = getattr(config, name)
+        # Cohere's compatibility API accepts only these; anything else fails every request.
+        if "cohere" in section.base_url.lower() and section.reasoning_effort not in COHERE_EFFORTS:
+            raise ConfigError(
+                f"{name}.reasoning_effort must be one of {COHERE_EFFORTS} for Cohere, "
+                f"not {section.reasoning_effort!r}"
+            )
     if config.tracing.chunk_text_chars < 0:
         raise ConfigError("tracing.chunk_text_chars must be >= 0")
     if not 0 <= config.chunking.chunk_overlap < config.chunking.chunk_size:

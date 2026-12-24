@@ -1,12 +1,13 @@
 """Confidence gate and answer assembly (Task 3)."""
 
 from collections.abc import Sequence
+from typing import Any
 
 from rag import tracing
 from rag.config import Config
 from rag.generate.citations import check_citations
 from rag.generate.confidence import score_answer
-from rag.generate.llm import LLM
+from rag.generate.llm import complete
 from rag.generate.prompt import SYSTEM_PROMPT, build_user_message
 from rag.generate.refusal import parse_refusal
 from rag.models import Answer, ScoredChunk
@@ -22,7 +23,7 @@ NO_CONFIDENCE_WARNING = (
 
 
 @tracing.observe("answer")
-def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Answer:
+def answer(question: str, config: Config, retriever: Retriever, chat: Any) -> Answer:
     """Retrieve chunks for `question` and answer it, unless retrieval is too weak.
 
     Below `reranker.min_confidence`, or with no chunks at all, this returns a refusal
@@ -71,7 +72,7 @@ def answer(question: str, config: Config, retriever: Retriever, llm: LLM) -> Ans
                 refusal={"found": [], "missing": [], "check_manually": _file_names(places)},
             )
         else:
-            reply = llm.complete(SYSTEM_PROMPT, build_user_message(question, result.chunks))
+            reply = complete(chat, SYSTEM_PROMPT, build_user_message(question, result.chunks))
             refusal = parse_refusal(reply)
             if refusal is not None or is_plain_refusal(reply):
                 if refusal is not None:
